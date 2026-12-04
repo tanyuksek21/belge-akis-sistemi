@@ -1,0 +1,7 @@
+{% if page.paginator.num_pages > 1 %}
+<nav class="pagination" aria-label="Sayfalar">
+  {% if page.has_previous %}<a href="?{% if filter_params %}{{ filter_params }}&amp;{% endif %}page={{ page.previous_page_number }}">Önceki</a>{% endif %}
+  <span>Sayfa {{ page.number }} / {{ page.paginator.num_pages }} ({{ page.paginator.count }} belge)</span>
+  {% if page.has_next %}<a href="?{% if filter_params %}{{ filter_params }}&amp;{% endif %}page={{ page.next_page_number }}">Sonraki</a>{% endif %}
+</nav>
+{% endif %}

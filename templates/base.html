@@ -16,8 +16,13 @@
     {% if user.is_authenticated %}
     {% with current=request.resolver_match.url_name|default:"" %}
     <nav class="main-nav" aria-label="Ana menü">
-      <a href="{% url 'inbox' %}"{% if current == "inbox" %} class="active" aria-current="page"{% endif %}>Gelen Kutusu</a>
+      <a href="{% url 'inbox' %}"{% if current == "inbox" %} class="active" aria-current="page"{% endif %}>Gelen Kutusu{% if unread_notification_count %} <span class="nav-badge" aria-label="{{ unread_notification_count }} okunmamış bildirim">{{ unread_notification_count }}</span>{% endif %}</a>
+      {% if can_start_documents %}
+      <a href="{% url 'document_create' %}"{% if current == "document_create" %} class="active" aria-current="page"{% endif %}>Yeni Belge</a>
+      {% endif %}
+      <a href="{% url 'document_sent' %}"{% if current == "document_sent" %} class="active" aria-current="page"{% endif %}>Gönderilenler</a>
       {% if user.is_admin_unit %}
+      <a href="{% url 'document_all' %}"{% if current == "document_all" %} class="active" aria-current="page"{% endif %}>Tüm Belgeler</a>
       <a href="{% url 'flow_list' %}"{% if current|slice:":5" == "flow_" %} class="active" aria-current="page"{% endif %}>Akışlar</a>
       <a href="{% url 'unit_list' %}"{% if current|slice:":5" == "unit_" %} class="active" aria-current="page"{% endif %}>Birimler</a>
       {% endif %}

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Yeni belge - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card card-form">
+  <h1>Yeni belge</h1>
+  <form method="post" enctype="multipart/form-data" class="form">
+    {% csrf_token %}
+    {% include "includes/form_errors.html" %}
+    {% include "includes/form_field.html" with field=form.flow %}
+    {% include "includes/form_field.html" with field=form.reference %}
+    {% include "includes/form_field.html" with field=form.title %}
+    {% include "includes/form_field.html" with field=form.file %}
+    <div class="form-actions">
+      <button type="submit" class="btn">Belgeyi oluştur</button>
+      <a class="btn btn-secondary" href="{% url 'inbox' %}">Vazgeç</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

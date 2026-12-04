@@ -1,0 +1,1 @@
+{% if document.status == "COMPLETED" %}<span class="badge badge-on">{{ document.get_status_display }}</span>{% else %}<span class="badge badge-info">{{ document.get_status_display }}</span>{% endif %}

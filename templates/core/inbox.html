@@ -3,6 +3,53 @@
 {% block content %}
 <section class="card">
   <h1>Gelen Kutusu</h1>
+  {% if documents %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>Numara</th><th>Akış</th><th>Versiyon</th><th>Kimden</th><th>Ne zaman</th></tr>
+      </thead>
+      <tbody>
+        {% for document in documents %}
+        <tr>
+          <td><a href="{% url 'document_detail' document.pk %}">{{ document.reference }}</a></td>
+          <td>{{ document.flow.name }}</td>
+          <td>{{ document.latest_label }}</td>
+          <td>{% if document.received_from %}{{ document.received_from }}{% else %}<span class="muted">Siz başlattınız</span>{% endif %}</td>
+          <td>{{ document.received_at|date:"d.m.Y H:i" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
   <p class="muted">Bekleyen belge yok</p>
+  {% endif %}
 </section>
+
+{% if notifications %}
+<section class="card">
+  <div class="page-head">
+    <h2>Bildirimler</h2>
+    <form method="post" action="{% url 'notification_read_all' %}">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-secondary btn-small">Tümünü okundu yap</button>
+    </form>
+  </div>
+  <ul class="notice-list">
+    {% for notification in notifications %}
+    <li>
+      <div>
+        <a href="{% url 'document_detail' notification.document_id %}">{{ notification.message }}</a>
+        <div class="muted small">{{ notification.created_at|date:"d.m.Y H:i" }}</div>
+      </div>
+      <form method="post" action="{% url 'notification_read' notification.pk %}">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-secondary btn-small">Okundu</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
 {% endblock %}

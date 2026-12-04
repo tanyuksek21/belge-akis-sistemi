@@ -1,7 +1,33 @@
 from django.contrib.auth.decorators import login_required
 from django.shortcuts import render
 
+from documents.models import Document, Movement, Notification
+
 
 @login_required
 def inbox(request):
-    return render(request, "core/inbox.html")
+    unit = request.user
+    documents = list(
+        Document.objects.filter(current_unit=unit, status=Document.Status.ACTIVE)
+        .select_related("flow")
+        .with_latest_number()
+        .order_by("-updated_at", "-id")
+    )
+    received = {}
+    if documents:
+        arrivals = (
+            Movement.objects.filter(document__in=documents, to_unit=unit)
+            .select_related("from_unit")
+            .order_by("id")
+        )
+        received = {movement.document_id: movement for movement in arrivals}
+    for document in documents:
+        arrival = received.get(document.pk)
+        document.received_from = arrival.from_unit if arrival else None
+        document.received_at = arrival.created_at if arrival else document.created_at
+    notifications = Notification.objects.filter(recipient=unit, is_read=False).select_related("document")
+    return render(
+        request,
+        "core/inbox.html",
+        {"documents": documents, "notifications": notifications},
+    )

@@ -1,0 +1,292 @@
+import hashlib
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.files import File
+from django.db import transaction
+from django.db.models import Max
+from django.utils import timezone
+
+from flows.models import Flow
+
+from .models import (
+    REFERENCE_MAX_LENGTH,
+    Document,
+    DocumentVersion,
+    Movement,
+    Notification,
+    reference_validator,
+)
+from .storage import clean_original_name
+
+NOTE_MAX_LENGTH = 500
+
+
+class DocumentError(Exception):
+    """Bir iş kuralı ihlal edildiğinde fırlatılır; ileti kullanıcıya gösterilebilir."""
+
+
+def max_upload_bytes():
+    return settings.MAX_UPLOAD_MB * 1024 * 1024
+
+
+def validate_upload(upload):
+    if upload is None:
+        raise DocumentError("Bir dosya seçmelisiniz.")
+    if not upload.size:
+        raise DocumentError("Boş dosya yüklenemez.")
+    if upload.size > max_upload_bytes():
+        raise DocumentError(f"Dosya en fazla {settings.MAX_UPLOAD_MB} MB olabilir.")
+
+
+def clean_reference(reference):
+    reference = (reference or "").strip()
+    if not reference:
+        raise DocumentError("Evrak / öğrenci numarası girilmelidir.")
+    if len(reference) > REFERENCE_MAX_LENGTH:
+        raise DocumentError(f"Numara en fazla {REFERENCE_MAX_LENGTH} karakter olabilir.")
+    try:
+        reference_validator(reference)
+    except ValidationError as error:
+        raise DocumentError(error.messages[0]) from error
+    return reference
+
+
+def _clean_note(note, required=False):
+    note = (note or "").strip()
+    if required and not note:
+        raise DocumentError("Not yazmalısınız.")
+    if len(note) > NOTE_MAX_LENGTH:
+        raise DocumentError(f"Not en fazla {NOTE_MAX_LENGTH} karakter olabilir.")
+    return note
+
+
+def _lock(document):
+    pk = getattr(document, "pk", document)
+    try:
+        return (
+            Document.objects.select_for_update(of=("self",))
+            .select_related("flow", "created_by", "current_unit")
+            .get(pk=pk)
+        )
+    except Document.DoesNotExist as error:
+        raise DocumentError("Belge bulunamadı.") from error
+
+
+def _require_holder(document, unit):
+    if document.status != Document.Status.ACTIVE:
+        raise DocumentError("Tamamlanan belgede değişiklik yapılamaz.")
+    if document.current_unit_id != unit.pk:
+        raise DocumentError("Belge şu an sizde değil; bu işlemi yapamazsınız.")
+
+
+def latest_version(document):
+    return document.versions.order_by("-number").first()
+
+
+def _sha256(upload):
+    digest = hashlib.sha256()
+    for chunk in upload.chunks():
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _create_version(document, unit, action, note, upload=None, source=None):
+    top = document.versions.aggregate(top=Max("number"))["top"]
+    version = DocumentVersion(
+        document=document,
+        number=0 if top is None else top + 1,
+        created_by_id=unit.pk,
+        action=action,
+        note=note,
+    )
+    if upload is not None:
+        validate_upload(upload)
+        version.original_filename = clean_original_name(upload.name)
+        version.size = upload.size
+        version.sha256 = _sha256(upload)
+        upload.seek(0)
+    else:
+        version.original_filename = source.original_filename
+        version.size = source.size
+        version.sha256 = source.sha256
+    try:
+        if upload is not None:
+            version.file.save(version.original_filename, upload, save=False)
+        else:
+            with source.file.open("rb") as handle:
+                version.file.save(version.original_filename, File(handle), save=False)
+        version.save()
+    except BaseException as error:
+        if version.file and version.file.name:
+            version.file.storage.delete(version.file.name)
+        if isinstance(error, FileNotFoundError):
+            raise DocumentError("Önceki versiyonun dosyası depoda bulunamadı.") from error
+        raise
+    return version
+
+
+def _touch(document):
+    document.save(update_fields=["updated_at"])
+
+
+def create_document(unit, flow, reference, title, upload):
+    reference = clean_reference(reference)
+    title = (title or "").strip()
+    if len(title) > Document._meta.get_field("title").max_length:
+        raise DocumentError("Açıklama çok uzun.")
+    with transaction.atomic():
+        flow = Flow.objects.select_for_update(of=("self",)).filter(pk=getattr(flow, "pk", flow)).first()
+        if flow is None or not flow.is_active:
+            raise DocumentError("Bu akış kullanılamıyor.")
+        if flow.start_unit_id != unit.pk:
+            raise DocumentError("Bu akış için belge başlatma yetkiniz yok.")
+        validate_upload(upload)
+        document = Document.objects.create(
+            flow=flow,
+            reference=reference,
+            title=title,
+            created_by_id=unit.pk,
+            current_unit_id=unit.pk,
+        )
+        _create_version(document, unit, DocumentVersion.Action.UPLOAD, "", upload=upload)
+    return document
+
+
+def add_revision(document, unit, upload, note=""):
+    note = _clean_note(note)
+    with transaction.atomic():
+        document = _lock(document)
+        _require_holder(document, unit)
+        validate_upload(upload)
+        _touch(document)
+        return _create_version(document, unit, DocumentVersion.Action.REVISION, note, upload=upload)
+
+
+def sign_document(document, unit, password, upload=None, note=""):
+    note = _clean_note(note)
+    with transaction.atomic():
+        document = _lock(document)
+        _require_holder(document, unit)
+        if not password or not unit.check_password(password):
+            raise DocumentError("Şifre hatalı; belge imzalanmadı.")
+        if upload is not None:
+            validate_upload(upload)
+        _touch(document)
+        return _create_version(
+            document,
+            unit,
+            DocumentVersion.Action.SIGN,
+            note,
+            upload=upload,
+            source=None if upload is not None else latest_version(document),
+        )
+
+
+def forward_targets(document, unit):
+    return document.flow.allowed_targets(unit).filter(is_active=True)
+
+
+def forward_document(document, unit, target, note=""):
+    note = _clean_note(note)
+    with transaction.atomic():
+        document = _lock(document)
+        _require_holder(document, unit)
+        target = forward_targets(document, unit).filter(pk=getattr(target, "pk", target)).first()
+        if target is None:
+            raise DocumentError("Bu belge seçilen birime gönderilemez.")
+        version = latest_version(document)
+        Movement.objects.create(
+            document=document,
+            from_unit_id=unit.pk,
+            to_unit=target,
+            version=version,
+            kind=Movement.Kind.FORWARD,
+            note=note,
+        )
+        document.current_unit = target
+        document.save(update_fields=["current_unit", "updated_at"])
+        Notification.objects.create(
+            recipient=target,
+            document=document,
+            message=f"“{document.reference}” numaralı belge {unit} birimi tarafından size gönderildi.",
+        )
+    return document
+
+
+def return_target(document, unit):
+    """Belgeyi bu birime en son gönderen birimi (yoksa None) döndürür."""
+    movement = (
+        document.movements.filter(kind=Movement.Kind.FORWARD, to_unit_id=unit.pk)
+        .select_related("from_unit")
+        .order_by("-id")
+        .first()
+    )
+    return movement.from_unit if movement else None
+
+
+def return_document(document, unit, note):
+    note = _clean_note(note, required=True)
+    with transaction.atomic():
+        document = _lock(document)
+        _require_holder(document, unit)
+        target = return_target(document, unit)
+        if target is None:
+            raise DocumentError("Bu belge size başka bir birimden gelmediği için iade edilemez.")
+        if not target.is_active:
+            raise DocumentError("İade edilecek birim pasif durumda; belge iade edilemedi.")
+        Movement.objects.create(
+            document=document,
+            from_unit_id=unit.pk,
+            to_unit=target,
+            version=latest_version(document),
+            kind=Movement.Kind.RETURN,
+            note=note,
+        )
+        document.current_unit = target
+        document.save(update_fields=["current_unit", "updated_at"])
+        Notification.objects.create(
+            recipient=target,
+            document=document,
+            message=(
+                f"“{document.reference}” numaralı belge {unit} birimi tarafından iade edildi. "
+                f"Not: {note}"
+            ),
+        )
+    return document
+
+
+def can_complete(document, unit):
+    return (
+        document.status == Document.Status.ACTIVE
+        and document.current_unit_id == unit.pk
+        and document.flow.start_unit_id == unit.pk
+        and document.movements.exists()
+    )
+
+
+def complete_document(document, unit):
+    with transaction.atomic():
+        document = _lock(document)
+        _require_holder(document, unit)
+        if document.flow.start_unit_id != unit.pk:
+            raise DocumentError("Belgeyi yalnızca akışın başlangıç birimi tamamlayabilir.")
+        if not document.movements.exists():
+            raise DocumentError("Belge henüz hiç dolaşmadığı için tamamlanamaz.")
+        document.status = Document.Status.COMPLETED
+        document.completed_at = timezone.now()
+        document.save(update_fields=["status", "completed_at", "updated_at"])
+    return document
+
+
+def can_view_history(document, unit):
+    return unit.is_admin_unit or document.created_by_id == unit.pk
+
+
+def has_touched(document, unit):
+    if document.created_by_id == unit.pk:
+        return True
+    return (
+        document.movements.filter(from_unit_id=unit.pk).exists()
+        or document.movements.filter(to_unit_id=unit.pk).exists()
+    )

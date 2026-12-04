@@ -32,6 +32,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       MEDIA_ROOT: /app/media
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
     volumes:
       - media_data:/app/media
     ports:

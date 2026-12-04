@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+{% block title %}{{ document.reference }} - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="page-head">
+    <h1>{{ document.reference }}</h1>
+    {% if holds and document.is_active %}<a class="btn" href="{% url 'document_download' document.pk %}">Son versiyonu indir</a>{% endif %}
+  </div>
+  <dl class="details">
+    <dt>Akış</dt><dd>{{ document.flow.name }}</dd>
+    {% if document.title %}<dt>Açıklama</dt><dd>{{ document.title }}</dd>{% endif %}
+    <dt>Durum</dt><dd>{% include "documents/status_badge.html" %}</dd>
+    <dt>Şu an kimde</dt><dd>{{ document.current_unit }}</dd>
+    <dt>Başlatan</dt><dd>{{ document.created_by }}, {{ document.created_at|date:"d.m.Y H:i" }}</dd>
+    <dt>Son versiyon</dt><dd>{{ document.latest_label }}{% if latest %}, {{ latest.created_by }}, {{ latest.created_at|date:"d.m.Y H:i" }}{% endif %}</dd>
+    {% if document.completed_at %}<dt>Tamamlanma</dt><dd>{{ document.completed_at|date:"d.m.Y H:i" }}</dd>{% endif %}
+  </dl>
+  {% if not holds %}
+  <p class="muted">Belge şu an {{ document.current_unit }} biriminde; dosyaya yalnızca belgeyi elinde tutan birim erişebilir.</p>
+  {% elif not document.is_active %}
+  <p class="muted">Belge tamamlandı; üzerinde değişiklik yapılamaz.</p>
+  {% endif %}
+</section>
+
+{% if can_act %}
+<section class="card card-form">
+  <h2>Yeni versiyon yükle</h2>
+  <form method="post" action="{% url 'document_revise' document.pk %}" enctype="multipart/form-data" class="form">
+    {% csrf_token %}
+    {% include "includes/form_field.html" with field=revision_form.file %}
+    {% include "includes/form_field.html" with field=revision_form.note %}
+    <div class="form-actions"><button type="submit" class="btn">Yükle</button></div>
+  </form>
+</section>
+
+<section class="card card-form">
+  <h2>İmzala</h2>
+  <p class="muted">İmza için kendi giriş şifrenizi girmelisiniz. İmzalanan belge yeni bir versiyon olarak kaydedilir.</p>
+  <form method="post" action="{% url 'document_sign' document.pk %}" enctype="multipart/form-data" class="form">
+    {% csrf_token %}
+    {% include "includes/form_field.html" with field=sign_form.password %}
+    {% include "includes/form_field.html" with field=sign_form.file %}
+    {% include "includes/form_field.html" with field=sign_form.note %}
+    <div class="form-actions"><button type="submit" class="btn">İmzala</button></div>
+  </form>
+</section>
+
+<section class="card card-form">
+  <h2>Gönder</h2>
+  {% if forward_form.target.field.queryset %}
+  <form method="post" action="{% url 'document_forward' document.pk %}" class="form">
+    {% csrf_token %}
+    <fieldset class="field">
+      <legend>{{ forward_form.target.label }}</legend>
+      {% for choice in forward_form.target %}
+      <label class="check">{{ choice.tag }} <span>{{ choice.choice_label }}</span></label>
+      {% endfor %}
+    </fieldset>
+    {% include "includes/form_field.html" with field=forward_form.note %}
+    <div class="form-actions"><button type="submit" class="btn">Gönder</button></div>
+  </form>
+  {% else %}
+  <p class="muted">Bu akışta belgeyi gönderebileceğiniz bir birim tanımlı değil.{% if can_complete %} Belgeyi tamamlayabilirsiniz.{% endif %}</p>
+  {% endif %}
+</section>
+
+{% if return_target %}
+<section class="card card-form">
+  <h2>İade et</h2>
+  <p class="muted">Belge size en son {{ return_target }} tarafından gönderildi. İade ederseniz belge ona geri döner ve bildirim gider.</p>
+  <form method="post" action="{% url 'document_return' document.pk %}" class="form">
+    {% csrf_token %}
+    {% include "includes/form_field.html" with field=return_form.note %}
+    <div class="form-actions"><button type="submit" class="btn btn-danger">İade et</button></div>
+  </form>
+</section>
+{% endif %}
+
+{% if can_complete %}
+<section class="card card-form">
+  <h2>Tamamla</h2>
+  <p class="muted">Belge akışı dolaştı ve başlangıç birimine döndü. Tamamlanan belgede değişiklik yapılamaz.</p>
+  <form method="post" action="{% url 'document_complete' document.pk %}" class="form">
+    {% csrf_token %}
+    <div class="form-actions"><button type="submit" class="btn">Belgeyi tamamla</button></div>
+  </form>
+</section>
+{% endif %}
+{% endif %}
+
+{% if can_history %}
+<section class="card">
+  <h2>Versiyonlar</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>Versiyon</th><th>İşlem</th><th>Birim</th><th>Tarih</th><th>Not</th><th>Boyut</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for version in versions %}
+        <tr>
+          <td>{{ version.label }}</td>
+          <td>{{ version.get_action_display }}</td>
+          <td>{{ version.created_by }}</td>
+          <td>{{ version.created_at|date:"d.m.Y H:i" }}</td>
+          <td>{{ version.note }}</td>
+          <td>{{ version.size|filesizeformat }}</td>
+          <td class="actions"><a href="{% url 'document_version_download' document.pk version.number %}">İndir</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Hareketler</h2>
+  {% if movements %}
+  <ol class="timeline">
+    {% for movement in movements %}
+    <li>
+      <div><strong>{{ movement.from_unit }}</strong> → <strong>{{ movement.to_unit }}</strong>
+        <span class="badge {% if movement.kind == 'RETURN' %}badge-off{% else %}badge-info{% endif %}">{{ movement.get_kind_display }}</span>
+        <span class="badge">{{ movement.version.label }}</span></div>
+      <div class="muted small">{{ movement.created_at|date:"d.m.Y H:i" }}</div>
+      {% if movement.note %}<div>{{ movement.note }}</div>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="muted">Belge henüz gönderilmedi.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

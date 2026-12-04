@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Tüm belgeler - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Tüm belgeler</h1>
+  <form method="get" class="toolbar">
+    <input type="search" name="q" value="{{ query }}" placeholder="Numara ara" aria-label="Numara ara">
+    <select name="akis" aria-label="Akış">
+      <option value="">Tüm akışlar</option>
+      {% for flow in flows %}
+      <option value="{{ flow.pk }}"{% if flow.pk|stringformat:"d" == flow_id %} selected{% endif %}>{{ flow.name }}</option>
+      {% endfor %}
+    </select>
+    <select name="durum" aria-label="Durum">
+      <option value="">Tüm durumlar</option>
+      {% for value, label in statuses %}
+      <option value="{{ value }}"{% if value == status %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-secondary">Filtrele</button>
+    {% if query or status or flow_id %}<a href="{% url 'document_all' %}">Temizle</a>{% endif %}
+  </form>
+  {% if page.object_list %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>Numara</th><th>Akış</th><th>Başlatan</th><th>Şu an kimde</th><th>Versiyon</th><th>Durum</th><th>Son işlem</th></tr>
+      </thead>
+      <tbody>
+        {% for document in page.object_list %}
+        <tr>
+          <td><a href="{% url 'document_detail' document.pk %}">{{ document.reference }}</a></td>
+          <td>{{ document.flow.name }}</td>
+          <td>{{ document.created_by }}</td>
+          <td>{{ document.current_unit }}</td>
+          <td>{{ document.latest_label }}</td>
+          <td>{% include "documents/status_badge.html" %}</td>
+          <td>{{ document.updated_at|date:"d.m.Y H:i" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">Kayıtlı belge bulunamadı.</p>
+  {% endif %}
+  {% include "documents/pagination.html" %}
+</section>
+{% endblock %}

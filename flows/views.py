@@ -3,6 +3,7 @@ from django.db.models import Count
 from django.shortcuts import get_object_or_404, redirect, render
 
 from accounts.permissions import admin_required
+from documents.models import Document
 
 from .forms import FlowForm, FlowTransitionsForm
 from .models import Flow
@@ -10,6 +11,12 @@ from .models import Flow
 
 def flow_deletion_blocker(flow):
     """Akış silinemiyorsa nedenini (Türkçe metin), silinebiliyorsa None döndürür."""
+    count = Document.objects.filter(flow=flow).count()
+    if count:
+        return (
+            f"Bu akışa ait {count} belge bulunduğu için akış silinemez. "
+            "Yeni belge açılmasını engellemek için akışı pasife alabilirsiniz."
+        )
     return None
 
 

@@ -1,0 +1,297 @@
+import logging
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
+from django.db.models import Q
+from django.core.exceptions import PermissionDenied
+from django.http import FileResponse, Http404
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
+
+from accounts.permissions import admin_required
+from flows.models import Flow
+
+from . import services
+from .forms import DocumentCreateForm, ForwardForm, ReturnForm, RevisionForm, SignForm
+from .models import Document, DocumentVersion, Movement, Notification
+from .storage import download_name
+
+logger = logging.getLogger(__name__)
+
+DOCUMENTS_PER_PAGE = 25
+
+
+def _flash_form_errors(request, form):
+    for errors in form.errors.values():
+        for error in errors:
+            messages.error(request, error)
+
+
+def _paged_params(request):
+    params = request.GET.copy()
+    params.pop("page", None)
+    return params.urlencode()
+
+
+@login_required
+def document_create(request):
+    if not Flow.objects.filter(start_unit=request.user, is_active=True).exists():
+        raise PermissionDenied
+    form = DocumentCreateForm(request.POST or None, request.FILES or None, unit=request.user)
+    if request.method == "POST" and form.is_valid():
+        data = form.cleaned_data
+        try:
+            document = services.create_document(
+                request.user, data["flow"], data["reference"], data["title"], data["file"]
+            )
+        except services.DocumentError as error:
+            messages.error(request, str(error))
+        else:
+            messages.success(request, f"“{document.reference}” numaralı belge oluşturuldu (versiyon A).")
+            return redirect("document_detail", pk=document.pk)
+    return render(request, "documents/document_form.html", {"form": form})
+
+
+def _visible_document(request, pk):
+    document = get_object_or_404(
+        Document.objects.select_related("flow", "created_by", "current_unit").with_latest_number(),
+        pk=pk,
+    )
+    unit = request.user
+    holds = document.current_unit_id == unit.pk
+    history = services.can_view_history(document, unit)
+    if not (holds or history or services.has_touched(document, unit)):
+        raise Http404
+    return document, holds, history
+
+
+@login_required
+def document_detail(request, pk):
+    document, holds, history = _visible_document(request, pk)
+    unit = request.user
+    context = {"document": document, "can_history": history, "holds": holds}
+    versions = None
+    if history:
+        versions = list(document.versions.select_related("created_by").order_by("-number"))
+        context["versions"] = versions
+        context["movements"] = document.movements.select_related(
+            "from_unit", "to_unit", "version"
+        ).order_by("id")
+    latest = versions[0] if versions else document.versions.select_related("created_by").order_by("-number").first()
+    context["latest"] = latest
+    can_act = holds and document.is_active
+    context["can_act"] = can_act
+    if can_act:
+        context["revision_form"] = RevisionForm()
+        context["sign_form"] = SignForm()
+        context["forward_form"] = ForwardForm(document=document, unit=unit)
+        context["return_form"] = ReturnForm()
+        context["return_target"] = services.return_target(document, unit)
+        context["can_complete"] = services.can_complete(document, unit)
+    return render(request, "documents/document_detail.html", context)
+
+
+def _file_response(version, document):
+    try:
+        handle = version.file.open("rb")
+    except FileNotFoundError:
+        logger.error("Belge dosyası depoda yok: belge=%s versiyon=%s", document.pk, version.number)
+        raise Http404 from None
+    response = FileResponse(
+        handle,
+        as_attachment=True,
+        filename=download_name(
+            document.reference, document.flow.name, version.label, version.original_filename
+        ),
+        content_type="application/octet-stream",
+    )
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@login_required
+def document_download(request, pk):
+    document, holds, history = _visible_document(request, pk)
+    if not (holds and document.is_active):
+        raise PermissionDenied
+    return _file_response(services.latest_version(document), document)
+
+
+@login_required
+def document_version_download(request, pk, number):
+    document, holds, history = _visible_document(request, pk)
+    if not history:
+        raise PermissionDenied
+    version = get_object_or_404(DocumentVersion, document=document, number=number)
+    return _file_response(version, document)
+
+
+def _act(request, pk, action):
+    document = get_object_or_404(Document, pk=pk)
+    try:
+        message = action(document)
+    except services.DocumentError as error:
+        messages.error(request, str(error))
+    else:
+        messages.success(request, message)
+    return redirect("document_detail", pk=pk)
+
+
+def _require_known(request, pk):
+    document, holds, history = _visible_document(request, pk)
+    return document
+
+
+@login_required
+@require_POST
+def document_revise(request, pk):
+    _require_known(request, pk)
+    form = RevisionForm(request.POST, request.FILES)
+    if not form.is_valid():
+        _flash_form_errors(request, form)
+        return redirect("document_detail", pk=pk)
+
+    def action(document):
+        version = services.add_revision(document, request.user, form.cleaned_data["file"], form.cleaned_data["note"])
+        return f"Yeni versiyon yüklendi ({version.label})."
+
+    return _act(request, pk, action)
+
+
+@login_required
+@require_POST
+def document_sign(request, pk):
+    _require_known(request, pk)
+    form = SignForm(request.POST, request.FILES)
+    if not form.is_valid():
+        _flash_form_errors(request, form)
+        return redirect("document_detail", pk=pk)
+    data = form.cleaned_data
+
+    def action(document):
+        version = services.sign_document(
+            document, request.user, data["password"], data["file"], data["note"]
+        )
+        return f"Belge imzalandı ({version.label})."
+
+    return _act(request, pk, action)
+
+
+@login_required
+@require_POST
+def document_forward(request, pk):
+    document = _require_known(request, pk)
+    form = ForwardForm(request.POST, document=document, unit=request.user)
+    if not form.is_valid():
+        _flash_form_errors(request, form)
+        return redirect("document_detail", pk=pk)
+    data = form.cleaned_data
+
+    def action(locked):
+        services.forward_document(locked, request.user, data["target"], data["note"])
+        return f"Belge {data['target']} birimine gönderildi."
+
+    return _act(request, pk, action)
+
+
+@login_required
+@require_POST
+def document_return(request, pk):
+    _require_known(request, pk)
+    form = ReturnForm(request.POST)
+    if not form.is_valid():
+        _flash_form_errors(request, form)
+        return redirect("document_detail", pk=pk)
+
+    def action(document):
+        locked = services.return_document(document, request.user, form.cleaned_data["note"])
+        return f"Belge {locked.current_unit} birimine iade edildi."
+
+    return _act(request, pk, action)
+
+
+@login_required
+@require_POST
+def document_complete(request, pk):
+    _require_known(request, pk)
+
+    def action(document):
+        services.complete_document(document, request.user)
+        return "Belge tamamlandı."
+
+    return _act(request, pk, action)
+
+
+@login_required
+def document_sent(request):
+    unit = request.user
+    touched = Movement.objects.filter(Q(from_unit=unit) | Q(to_unit=unit)).values("document_id")
+    documents = (
+        Document.objects.filter(Q(created_by=unit) | Q(pk__in=touched))
+        .select_related("flow", "current_unit")
+        .with_latest_number()
+        .order_by("-updated_at", "-id")
+    )
+    page = Paginator(documents, DOCUMENTS_PER_PAGE).get_page(request.GET.get("page"))
+    return render(
+        request,
+        "documents/document_sent.html",
+        {"page": page, "filter_params": _paged_params(request)},
+    )
+
+
+@admin_required
+def document_all(request):
+    documents = (
+        Document.objects.select_related("flow", "current_unit", "created_by")
+        .with_latest_number()
+        .order_by("-updated_at", "-id")
+    )
+    query = request.GET.get("q", "").strip()
+    status = request.GET.get("durum", "")
+    flow_id = request.GET.get("akis", "")
+    if query:
+        documents = documents.filter(reference__icontains=query)
+    if status in Document.Status.values:
+        documents = documents.filter(status=status)
+    else:
+        status = ""
+    if flow_id.isdigit():
+        documents = documents.filter(flow_id=int(flow_id))
+    else:
+        flow_id = ""
+    page = Paginator(documents, DOCUMENTS_PER_PAGE).get_page(request.GET.get("page"))
+    return render(
+        request,
+        "documents/document_all.html",
+        {
+            "page": page,
+            "query": query,
+            "status": status,
+            "flow_id": flow_id,
+            "statuses": Document.Status.choices,
+            "flows": Flow.objects.only("id", "name"),
+            "filter_params": _paged_params(request),
+        },
+    )
+
+
+@login_required
+@require_POST
+def notification_read(request, pk):
+    notification = get_object_or_404(Notification, pk=pk, recipient=request.user)
+    if not notification.is_read:
+        notification.is_read = True
+        notification.save(update_fields=["is_read"])
+    return redirect("inbox")
+
+
+@login_required
+@require_POST
+def notification_read_all(request):
+    count = Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
+    if count:
+        messages.success(request, "Tüm bildirimler okundu olarak işaretlendi.")
+    return redirect("inbox")

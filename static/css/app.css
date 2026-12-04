@@ -241,3 +241,41 @@ a.btn { text-decoration: none; }
   .card { padding: 1rem; }
   .card-narrow { margin: 1rem auto; }
 }
+
+.badge-info { background: var(--info-bg); color: var(--info-text); }
+.nav-badge {
+  display: inline-block;
+  min-width: 1.3rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--error-text);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: center;
+}
+.small { font-size: 0.85rem; }
+
+.details { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1.25rem; margin: 1rem 0 0; }
+.details dt { color: var(--muted); font-weight: 500; }
+.details dd { margin: 0; }
+
+.notice-list { list-style: none; margin: 0; padding: 0; }
+.notice-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.notice-list li:last-child { border-bottom: 0; }
+.notice-list form { margin: 0; }
+.form .btn-small { width: auto; margin-top: 0; }
+
+.timeline { list-style: none; margin: 0.5rem 0 0; padding: 0 0 0 1rem; border-left: 2px solid var(--border); }
+.timeline li { margin: 0 0 1rem; padding-left: 0.75rem; }
+.timeline li:last-child { margin-bottom: 0; }
+.field input[type="file"] { max-width: 100%; }
+.field input[type="password"],
+.field textarea { width: 100%; padding: 0.6rem 0.7rem; border: 1px solid var(--border); border-radius: 6px; font: inherit; }

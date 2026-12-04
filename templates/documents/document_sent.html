@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Gönderilenler - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Gönderilenler</h1>
+  <p class="muted">Başlattığınız veya üzerinden geçen belgeler.</p>
+  {% if page.object_list %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>Numara</th><th>Akış</th><th>Şu an kimde</th><th>Durum</th><th>Son işlem</th></tr>
+      </thead>
+      <tbody>
+        {% for document in page.object_list %}
+        <tr>
+          <td><a href="{% url 'document_detail' document.pk %}">{{ document.reference }}</a></td>
+          <td>{{ document.flow.name }}</td>
+          <td>{{ document.current_unit }}</td>
+          <td>{% include "documents/status_badge.html" %}</td>
+          <td>{{ document.updated_at|date:"d.m.Y H:i" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">Gönderilen belge yok.</p>
+  {% endif %}
+  {% include "documents/pagination.html" %}
+</section>
+{% endblock %}

@@ -8,5 +8,6 @@ urlpatterns = [
     path("cikis/", auth_views.LogoutView.as_view(), name="logout"),
     path("", include("accounts.urls")),
     path("", include("flows.urls")),
+    path("", include("documents.urls")),
     path("", include("core.urls")),
 ]

@@ -60,7 +60,7 @@ class UnitManagementTests(TestCase):
         response = self.client.get(reverse("unit_list"), {"tur": "STUDENT"})
         self.assertEqual(len(response.context["page"]), 25)
         self.assertContains(response, "tur=STUDENT&amp;page=2")
-        with self.assertNumQueries(4):
+        with self.assertNumQueries(5):
             self.client.get(reverse("unit_list"), {"tur": "STUDENT", "page": 2})
 
     def test_create_unit(self):

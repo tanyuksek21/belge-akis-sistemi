@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     "accounts",
     "core",
     "flows",
+    "documents",
 ]
 
 MIDDLEWARE = [
@@ -65,6 +66,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "core.context_processors.branding",
+                "core.context_processors.navigation",
             ],
         },
     },
@@ -118,6 +120,10 @@ if DEBUG:
 
 MEDIA_URL = "media/"
 MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT") or BASE_DIR / "media")
+
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB") or 25)
+DATA_UPLOAD_MAX_MEMORY_SIZE = MAX_UPLOAD_MB * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = min(DATA_UPLOAD_MAX_MEMORY_SIZE, 2_621_440)
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
