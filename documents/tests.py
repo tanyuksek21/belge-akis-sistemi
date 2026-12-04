@@ -1,19 +1,38 @@
 import hashlib
+import logging
 import shutil
 import tempfile
 from pathlib import Path
+from unittest import mock
 
+from django.conf import settings
+from django.contrib import admin
 from django.contrib.auth import get_user_model
+from django.core import mail
+from django.core.exceptions import ValidationError
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.db import IntegrityError
+from django.http import HttpResponse
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
+from django.utils.log import AdminEmailHandler
+
+from accounts.forms import UnitUpdateForm
+from core.middleware import RequestSizeLimitMiddleware
 
 from flows.models import Flow, FlowTransition
 
 from . import services
-from .models import Document, DocumentVersion, Movement, Notification, version_label
-from .storage import clean_original_name, download_name, safe_extension
+from .models import (
+    Document,
+    DocumentVersion,
+    Movement,
+    Notification,
+    reference_validator,
+    version_label,
+)
+from .storage import clean_original_name, download_name, safe_extension, stored_path
 
 Unit = get_user_model()
 PASSWORD = "x-Gizli-123"
@@ -160,15 +179,15 @@ class CreateDocumentTests(DocumentTestCase):
         document = self.new_document(name="..\\..\\x.php")
         version = document.versions.get()
         self.assertEqual(version.original_filename, "x.php")
-        self.assertRegex(version.file.name, rf"^documents/{document.pk}/[0-9a-f]{{32}}\.php$")
+        self.assertRegex(version.file.name, rf"^documents/{document.pk}/20201234_A_[0-9a-f]{{12}}\.php$")
         long_doc = self.new_document(name="é" * 500 + ".pdf", reference="uzun")
         long_version = long_doc.versions.get()
         self.assertLessEqual(len(long_version.original_filename), 255)
-        self.assertRegex(long_version.file.name, rf"^documents/{long_doc.pk}/[0-9a-f]{{32}}\.pdf$")
+        self.assertRegex(long_version.file.name, rf"^documents/{long_doc.pk}/uzun_A_[0-9a-f]{{12}}\.pdf$")
         self.assertTrue(default_storage.exists(version.file.name))
         self.assertFalse(list(Path(self.media).glob("*.php")))
 
-    def test_no_orphan_file_when_rule_fails_after_upload_check(self):
+    def test_rule_failures_leave_no_files(self):
         document = self.new_document()
         before = stored_files(self.media)
         with self.assertRaises(services.DocumentError):
@@ -176,6 +195,51 @@ class CreateDocumentTests(DocumentTestCase):
         with self.assertRaises(services.DocumentError):
             services.add_revision(document, self.sek, upload())
         self.assertEqual(before, stored_files(self.media))
+
+    def test_no_orphan_file_when_database_fails_after_file_is_written(self):
+        document = self.new_document()
+        before = stored_files(self.media)
+
+        def failing_save(*args, **kwargs):
+            self.assertEqual(len(stored_files(self.media) - before), 1)
+            raise IntegrityError("kayıt başarısız")
+
+        with mock.patch.object(DocumentVersion, "save", side_effect=failing_save):
+            with self.assertRaises(IntegrityError):
+                services.add_revision(document, self.oi, upload(b"yeni"))
+        self.assertEqual(before, stored_files(self.media))
+        self.assertEqual(document.versions.count(), 1)
+
+
+class StoredNameTests(DocumentTestCase):
+    def test_stored_name_contains_reference_label_and_random_part(self):
+        document = self.new_document(reference="20201234")
+        services.add_revision(document, self.oi, upload(b"v1", "Düzeltme.PDF"))
+        names = [v.file.name for v in document.versions.order_by("number")]
+        self.assertRegex(names[0], rf"^documents/{document.pk}/20201234_A_[0-9a-f]{{12}}\.pdf$")
+        self.assertRegex(names[1], rf"^documents/{document.pk}/20201234_A1_[0-9a-f]{{12}}\.pdf$")
+        self.assertNotEqual(names[0], names[1])
+
+    def test_stored_path_is_defensive(self):
+        for reference in ["../../etc/passwd", "a/b\\c", "x" * 500, "a..b", "..", "", None, "é ü"]:
+            path = stored_path(7, reference, "A12", "x.pdf")
+            with self.subTest(reference=reference):
+                self.assertRegex(path, r"^documents/7/[A-Za-z0-9._-]+$")
+                self.assertNotIn("..", path)
+                self.assertLessEqual(len(path), 255)
+        self.assertLessEqual(len(stored_path(10**18, "x" * 64, "A" * 40, "x." + "b" * 10)), 255)
+
+    def test_download_name_is_unchanged(self):
+        document = self.new_document(reference="EV-1", name="x.pdf")
+        self.login(self.oi)
+        response = self.client.get(reverse("document_download", args=[document.pk]))
+        self.assertIn("EV-1_diploma-basvuru-formu_A.pdf", response["Content-Disposition"])
+        list(response.streaming_content)
+
+    def test_reference_pattern_rejects_trailing_newline(self):
+        with self.assertRaises(ValidationError):
+            reference_validator("123\n")
+        reference_validator("123")
 
 
 class RevisionAndSignTests(DocumentTestCase):
@@ -768,3 +832,464 @@ class AdminTests(DocumentTestCase):
         )
         self.assertEqual(response.status_code, 403)
         self.assertEqual(DocumentVersion.objects.count(), 1)
+
+
+class ReturnRuleTests(DocumentTestCase):
+    def test_unit_that_received_by_return_cannot_return_again(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.dan)
+        services.return_document(document, self.dan, "eksik")
+        self.assertIsNone(services.return_target(document, self.sek))
+        with self.assertRaises(services.DocumentError):
+            services.return_document(document, self.sek, "tekrar")
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.sek)
+        self.assertEqual(document.movements.count(), 3)
+
+    def test_chain_of_returns_cannot_be_built(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.dan)
+        services.return_document(document, self.dan, "bir")
+        for unit in (self.sek, self.oi, self.dan, self.bol):
+            self.assertIsNone(services.return_target(document, unit))
+        self.forward(document, self.sek, self.dan)
+        self.assertEqual(services.return_target(document, self.dan), self.sek)
+
+    def test_return_over_http_end_to_end(self):
+        self.login(self.oi)
+        self.client.post(
+            reverse("document_create"),
+            {"flow": self.flow.pk, "reference": "R-1", "file": upload(b"icerik")},
+        )
+        document = Document.objects.get()
+        self.client.post(reverse("document_forward", args=[document.pk]), {"target": self.sek.pk})
+        self.login(self.sek)
+        self.client.post(reverse("document_forward", args=[document.pk]), {"target": self.dan.pk})
+        self.login(self.dan)
+        page = self.client.get(reverse("document_detail", args=[document.pk]))
+        self.assertContains(page, "Belge size Sekreter tarafından gönderildi")
+        response = self.client.post(
+            reverse("document_return", args=[document.pk]), {"note": "imza eksik"}, follow=True
+        )
+        self.assertContains(response, "Sekreter birimine iade edildi")
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.sek)
+        self.login(self.sek)
+        page = self.client.get(reverse("document_detail", args=[document.pk]))
+        self.assertNotContains(page, reverse("document_return", args=[document.pk]))
+        response = self.client.post(
+            reverse("document_return", args=[document.pk]), {"note": "tekrar"}, follow=True
+        )
+        self.assertContains(response, "iade edilemez")
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.sek)
+        self.login(self.oi)
+        inbox = self.client.get(reverse("inbox"))
+        self.assertNotContains(inbox, "imza eksik")
+
+    def test_return_not_possible_after_reassignment(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        services.reassign_document(document, self.admin, self.dan, "taşındı")
+        self.assertIsNone(services.return_target(document, self.dan))
+        with self.assertRaises(services.DocumentError):
+            services.return_document(document, self.dan, "iade")
+
+
+class NotificationLengthTests(DocumentTestCase):
+    def test_longest_inputs_produce_valid_notifications(self):
+        Unit.objects.filter(pk=self.sek.pk).update(display_name="Ş" * 150)
+        sek = Unit.objects.get(pk=self.sek.pk)
+        document = self.new_document(reference="9" * 64)
+        services.forward_document(document, self.oi, sek, "n" * 500)
+        returned = services.return_document(document, sek, "ğ" * 500)
+        self.assertEqual(returned.current_unit, self.oi)
+        services.forward_document(document, self.oi, sek, "n" * 500)
+        services.reassign_document(document, self.admin, self.dan, "a" * 500)
+        for notice in Notification.objects.all():
+            notice.full_clean()
+            self.assertLessEqual(len(notice.message), 700)
+        self.assertEqual(Notification.objects.count(), 4)
+        self.assertIn("…", Notification.objects.filter(recipient=self.oi).get().message)
+
+    def test_forward_notification_includes_short_note(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek, "lütfen acil bakın")
+        self.assertIn("Not: lütfen acil bakın", Notification.objects.get().message)
+        other = self.new_document(reference="2")
+        self.forward(other, self.oi, self.sek)
+        self.assertNotIn("Not:", Notification.objects.filter(document=other).get().message)
+
+
+class SensitiveDataTests(DocumentTestCase):
+    def test_error_report_hides_signing_password(self):
+        document = self.new_document()
+        self.login(self.oi)
+        self.client.raise_request_exception = False
+        secret = password_of(self.oi)
+        logger = logging.getLogger("django.request")
+        handler = AdminEmailHandler(include_html=True)
+        logger.addHandler(handler)
+        try:
+            with (
+                override_settings(ADMINS=[("Yönetici", "yonetici@example.com")]),
+                mock.patch.object(logger, "propagate", False),
+                mock.patch.object(services, "_create_version", side_effect=RuntimeError("beklenmeyen")),
+            ):
+                response = self.client.post(
+                    reverse("document_sign", args=[document.pk]), {"password": secret}
+                )
+        finally:
+            logger.removeHandler(handler)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(len(mail.outbox), 1)
+        report = mail.outbox[0].body + "".join(content for content, _ in mail.outbox[0].alternatives)
+        self.assertIn("RuntimeError", report)
+        self.assertNotIn(secret, report)
+
+
+class SignAttemptLimitTests(DocumentTestCase):
+    def sign(self, document, password):
+        return self.client.post(reverse("document_sign", args=[document.pk]), {"password": password})
+
+    def test_wrong_password_is_a_distinct_error_type(self):
+        self.assertTrue(issubclass(services.WrongPassword, services.DocumentError))
+        document = self.new_document()
+        with self.assertRaises(services.WrongPassword):
+            services.sign_document(document, self.oi, "yanlis")
+
+    def test_password_is_checked_before_the_document_is_locked(self):
+        document = self.new_document()
+        with mock.patch.object(services, "_lock", side_effect=AssertionError("kilit alındı")):
+            with self.assertRaises(services.WrongPassword):
+                services.sign_document(document, self.oi, "yanlis")
+
+    def test_authorization_is_rechecked_under_the_lock(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        with self.assertRaises(services.DocumentError) as raised:
+            services.sign_document(document, self.oi, password_of(self.oi))
+        self.assertNotIsInstance(raised.exception, services.WrongPassword)
+        self.assertEqual(document.versions.count(), 1)
+
+    def test_fifth_wrong_password_logs_out(self):
+        document = self.new_document()
+        self.login(self.oi)
+        for _ in range(4):
+            self.assertRedirects(self.sign(document, "yanlis"), reverse("document_detail", args=[document.pk]))
+        self.assertEqual(self.client.get(reverse("inbox")).status_code, 200)
+        response = self.sign(document, "yanlis")
+        self.assertRedirects(response, reverse("login"), fetch_redirect_response=False)
+        follow = self.client.get(reverse("login"))
+        self.assertContains(follow, "çok sayıda yanlış imza şifresi")
+        self.assertEqual(self.client.get(reverse("inbox")).status_code, 302)
+        self.assertEqual(document.versions.count(), 1)
+
+    def test_success_resets_the_counter(self):
+        document = self.new_document()
+        self.login(self.oi)
+        for _ in range(4):
+            self.sign(document, "yanlis")
+        self.sign(document, password_of(self.oi))
+        self.assertEqual(document.versions.count(), 2)
+        for _ in range(4):
+            self.sign(document, "yanlis")
+        self.assertEqual(self.client.get(reverse("inbox")).status_code, 200)
+
+    def test_limit_is_configurable(self):
+        document = self.new_document()
+        self.login(self.oi)
+        with override_settings(SIGN_MAX_FAILURES=2):
+            self.sign(document, "yanlis")
+            self.assertRedirects(self.sign(document, "yanlis"), reverse("login"))
+
+    def test_remaining_attempts_are_shown(self):
+        document = self.new_document()
+        self.login(self.oi)
+        response = self.client.post(
+            reverse("document_sign", args=[document.pk]), {"password": "yanlis"}, follow=True
+        )
+        self.assertContains(response, "Kalan deneme hakkı: 4")
+
+
+class ReassignTests(DocumentTestCase):
+    def test_admin_reassigns_and_records_actor(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        services.reassign_document(document, self.admin, self.bol, "danışman yok")
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.bol)
+        movement = Movement.objects.order_by("id").last()
+        self.assertEqual(
+            (movement.kind, movement.from_unit, movement.to_unit, movement.actor, movement.note),
+            ("REASSIGN", self.sek, self.bol, self.admin, "danışman yok"),
+        )
+        notice = Notification.objects.order_by("id").last()
+        self.assertEqual(notice.recipient, self.bol)
+        self.assertIn("yönetici tarafından size aktarıldı", notice.message)
+        self.assertIn("danışman yok", notice.message)
+
+    def test_actor_is_recorded_for_forward_and_return(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        services.return_document(document, self.sek, "iade")
+        self.assertEqual([m.actor for m in document.movements.order_by("id")], [self.oi, self.sek])
+
+    def test_rules(self):
+        document = self.new_document()
+        cases = [
+            (self.oi, self.sek, "not"),
+            (self.admin, self.sek, ""),
+            (self.admin, self.passive, "not"),
+            (self.admin, self.oi, "not"),
+            (self.admin, self.out, "not"),
+        ]
+        for actor, target, note in cases:
+            with self.subTest(actor=actor.username, target=target.username, note=note):
+                with self.assertRaises(services.DocumentError):
+                    services.reassign_document(document, actor, target, note)
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.oi)
+        self.assertFalse(Movement.objects.exists() or Notification.objects.exists())
+
+    def test_ignores_flow_transitions_and_completed_documents_are_rejected(self):
+        document = self.new_document()
+        services.reassign_document(document, self.admin, self.bol, "doğrudan")
+        self.assertFalse(self.flow.can_send(self.oi, self.bol))
+        self.forward(document, self.bol, self.sek)
+        self.forward(document, self.sek, self.oi)
+        services.complete_document(document, self.oi)
+        with self.assertRaises(services.DocumentError):
+            services.reassign_document(document, self.admin, self.dan, "geç")
+
+    def test_over_http_admin_only_and_section_visibility(self):
+        document = self.new_document()
+        url = reverse("document_reassign", args=[document.pk])
+        detail = reverse("document_detail", args=[document.pk])
+        self.login(self.oi)
+        self.assertNotContains(self.client.get(detail), "Belgeyi başka birime aktar")
+        self.assertEqual(self.client.post(url, {"target": self.dan.pk, "note": "x"}).status_code, 403)
+        self.login(self.admin)
+        page = self.client.get(detail)
+        self.assertContains(page, "Belgeyi başka birime aktar")
+        self.assertNotContains(page, "Pasif Birim")
+        self.assertEqual(self.client.get(url).status_code, 405)
+        response = self.client.post(url, {"target": self.dan.pk, "note": "yönlendirme"})
+        self.assertRedirects(response, detail)
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.dan)
+        page = self.client.get(detail)
+        self.assertContains(page, "Yönetici aktarımı")
+        self.assertContains(page, "aktaran yönetici: Yönetici")
+        response = self.client.post(url, {"target": self.passive.pk, "note": "x"}, follow=True)
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.dan)
+
+    def test_anonymous_redirected(self):
+        document = self.new_document()
+        response = self.client.post(reverse("document_reassign", args=[document.pk]))
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.url.startswith(reverse("login")))
+
+
+class DeactivationGuardTests(DocumentTestCase):
+    def form(self, unit, editor=None):
+        return UnitUpdateForm(
+            {"display_name": unit.display_name, "kind": unit.kind},
+            instance=Unit.objects.get(pk=unit.pk),
+            editor=editor or self.admin,
+        )
+
+    def test_unit_holding_an_active_document_cannot_be_deactivated(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        form = self.form(self.sek)
+        self.assertFalse(form.is_valid())
+        self.assertIn("Bu birimde bekleyen 1 belge var", form.errors["is_active"][0])
+        self.assertIn("önce belgeleri gönderin ya da aktarın", form.errors["is_active"][0])
+        self.client.force_login(self.admin)
+        self.client.post(
+            reverse("unit_update", args=[self.sek.pk]), {"display_name": "Sekreter", "kind": "UNIT"}
+        )
+        self.assertTrue(Unit.objects.get(pk=self.sek.pk).is_active)
+
+    def test_allowed_once_the_document_moves_on_or_completes(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.oi)
+        self.assertTrue(self.form(self.sek).is_valid())
+        self.assertFalse(self.form(self.oi).is_valid())
+        services.complete_document(document, self.oi)
+        self.assertTrue(self.form(self.oi).is_valid())
+
+    def test_other_edits_still_work_while_active(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        form = UnitUpdateForm(
+            {"display_name": "Yeni Ad", "kind": "UNIT", "is_active": "on"},
+            instance=Unit.objects.get(pk=self.sek.pk),
+            editor=self.admin,
+        )
+        self.assertTrue(form.is_valid())
+
+    def test_django_admin_form_is_guarded_too(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        admin_form = admin.site._registry[Unit].form
+        blocked = admin_form({"username": "sekreter"}, instance=Unit.objects.get(pk=self.sek.pk))
+        blocked.is_valid()
+        self.assertIn("Bu birimde bekleyen 1 belge var", blocked.errors["is_active"][0])
+        free = admin_form({"username": "bolum"}, instance=Unit.objects.get(pk=self.bol.pk))
+        free.is_valid()
+        self.assertNotIn("is_active", free.errors)
+
+
+class CompleteByCreatorTests(DocumentTestCase):
+    def test_creator_can_complete_after_flow_start_unit_changes(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.oi)
+        Flow.objects.filter(pk=self.flow.pk).update(start_unit=self.bol)
+        document = Document.objects.get(pk=document.pk)
+        self.assertTrue(services.can_complete(document, self.oi))
+        services.complete_document(document, self.oi)
+        document.refresh_from_db()
+        self.assertEqual(document.status, Document.Status.COMPLETED)
+
+    def test_new_start_unit_cannot_complete_others_documents(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        Flow.objects.filter(pk=self.flow.pk).update(start_unit=self.sek)
+        document = Document.objects.get(pk=document.pk)
+        self.assertFalse(services.can_complete(document, self.sek))
+        with self.assertRaises(services.DocumentError):
+            services.complete_document(document, self.sek)
+
+
+class NoteVisibilityTests(DocumentTestCase):
+    def setUp(self):
+        self.document = self.new_document()
+        self.detail = reverse("document_detail", args=[self.document.pk])
+
+    def test_holder_sees_last_movement_and_version_details(self):
+        services.add_revision(self.document, self.oi, upload(b"v1"), "versiyon notu")
+        self.forward(self.document, self.oi, self.sek, "acele bakınız")
+        self.login(self.sek)
+        page = self.client.get(self.detail)
+        self.assertContains(page, "Son hareket")
+        self.assertContains(page, "Öğrenci İşleri")
+        self.assertContains(page, "Gönderim")
+        self.assertContains(page, "acele bakınız")
+        self.assertContains(page, "versiyon notu")
+        self.assertContains(page, "Yeni dosya yüklendi")
+        self.assertNotContains(page, "Hareketler")
+        self.assertNotContains(page, "Versiyonlar")
+
+    def test_return_and_reassign_are_labelled(self):
+        self.forward(self.document, self.oi, self.sek)
+        services.return_document(self.document, self.sek, "eksik evrak")
+        self.login(self.oi)
+        page = self.client.get(self.detail)
+        self.assertContains(page, "İade")
+        self.assertContains(page, "eksik evrak")
+        services.reassign_document(self.document, self.admin, self.dan, "yönetici notu")
+        self.login(self.dan)
+        page = self.client.get(self.detail)
+        self.assertContains(page, "Yönetici aktarımı")
+        self.assertContains(page, "yönetici notu")
+
+    def test_non_holder_does_not_see_last_movement_box(self):
+        self.forward(self.document, self.oi, self.sek, "gizli not")
+        self.login(self.oi)
+        page = self.client.get(self.detail)
+        self.assertNotContains(page, "Son hareket")
+        self.assertContains(page, "Hareketler")
+        self.login(self.admin)
+        self.assertNotContains(self.client.get(self.detail), "Son hareket")
+
+    def test_file_access_text_depends_on_role(self):
+        self.forward(self.document, self.oi, self.sek)
+        self.forward(self.document, self.sek, self.dan)
+        self.login(self.sek)
+        self.assertContains(self.client.get(self.detail), "dosyaya yalnızca belgeyi elinde tutan birim erişebilir")
+        for unit in (self.admin, self.oi):
+            self.login(unit)
+            page = self.client.get(self.detail)
+            self.assertNotContains(page, "dosyaya yalnızca belgeyi elinde tutan birim erişebilir")
+            self.assertContains(page, "tüm versiyonları aşağıdaki listeden indirebilirsiniz")
+
+
+class RequestSizeLimitTests(DocumentTestCase):
+    def test_oversized_declared_length_is_rejected_before_reading_the_body(self):
+        factory = RequestFactory()
+        request = factory.post("/", data=b"", content_type="application/octet-stream")
+        request.META["CONTENT_LENGTH"] = str(10 * 1024**3)
+        request._stream = mock.Mock(read=mock.Mock(side_effect=AssertionError("gövde okundu")))
+        middleware = RequestSizeLimitMiddleware(lambda request: HttpResponse("tamam"))
+        response = middleware(request)
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("text/plain", response["Content-Type"])
+        self.assertIn("çok büyük", response.content.decode())
+
+    def test_limit_is_upload_limit_plus_one_megabyte(self):
+        middleware = RequestSizeLimitMiddleware(lambda request: HttpResponse("tamam"))
+        request = RequestFactory().get("/")
+        with override_settings(MAX_UPLOAD_MB=1):
+            request.META["CONTENT_LENGTH"] = str(2 * 1024 * 1024)
+            self.assertEqual(middleware(request).status_code, 200)
+            request.META["CONTENT_LENGTH"] = str(2 * 1024 * 1024 + 1)
+            self.assertEqual(middleware(request).status_code, 413)
+
+    def test_anonymous_and_logged_in_requests_get_413(self):
+        huge = {"CONTENT_LENGTH": str((settings.MAX_UPLOAD_MB + 2) * 1024 * 1024)}
+        for url in (reverse("login"), reverse("document_create"), "/"):
+            response = self.client.post(url, b"x", content_type="multipart/form-data; boundary=x", **huge)
+            self.assertEqual(response.status_code, 413, url)
+        self.login(self.oi)
+        response = self.client.post(
+            reverse("document_create"), b"x", content_type="multipart/form-data; boundary=x", **huge
+        )
+        self.assertEqual(response.status_code, 413)
+        self.assertFalse(Document.objects.exists())
+
+    def test_invalid_content_length_gets_400(self):
+        for value in ("abc", "-5", "1.5", "²"):
+            response = self.client.post(reverse("login"), b"x", content_type="text/plain", CONTENT_LENGTH=value)
+            self.assertEqual(response.status_code, 400, value)
+
+    def test_normal_requests_are_not_affected(self):
+        self.login(self.oi)
+        self.assertEqual(self.client.get("/").status_code, 200)
+        response = self.client.post(
+            reverse("document_create"), {"flow": self.flow.pk, "reference": "OK-1", "file": upload()}
+        )
+        self.assertEqual(response.status_code, 302)
+
+
+class QueryParameterTests(DocumentTestCase):
+    def test_non_ascii_digits_and_huge_numbers_do_not_break_the_filter(self):
+        self.new_document()
+        self.login(self.admin)
+        for value in ("²", "٣", "9" * 30, "9" * 5000, "-1", "1e3"):
+            response = self.client.get(reverse("document_all"), {"akis": value})
+            self.assertEqual(response.status_code, 200, value[:10])
+            self.assertEqual(len(response.context["page"]), 1)
+        response = self.client.get(reverse("document_all"), {"akis": self.flow.pk})
+        self.assertEqual(len(response.context["page"]), 1)
+
+
+class InboxNotificationLimitTests(DocumentTestCase):
+    def test_only_newest_fifty_are_listed_but_total_is_shown(self):
+        document = self.new_document()
+        Notification.objects.bulk_create(
+            Notification(recipient=self.sek, document=document, message=f"bildirim {i:03d}") for i in range(60)
+        )
+        self.login(self.sek)
+        response = self.client.get(reverse("inbox"))
+        self.assertEqual(len(response.context["notifications"]), 50)
+        self.assertEqual(response.context["unread_notification_count"], 60)
+        self.assertContains(response, "60 okunmamış bildirimden en yeni 50 tanesi")
+        self.assertContains(response, "bildirim 059")
+        self.assertNotContains(response, "bildirim 000")

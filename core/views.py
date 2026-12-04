@@ -3,6 +3,8 @@ from django.shortcuts import render
 
 from documents.models import Document, Movement, Notification
 
+NOTIFICATIONS_SHOWN = 50
+
 
 @login_required
 def inbox(request):
@@ -25,9 +27,17 @@ def inbox(request):
         arrival = received.get(document.pk)
         document.received_from = arrival.from_unit if arrival else None
         document.received_at = arrival.created_at if arrival else document.created_at
-    notifications = Notification.objects.filter(recipient=unit, is_read=False).select_related("document")
+    notifications = list(
+        Notification.objects.filter(recipient=unit, is_read=False).select_related("document")[
+            :NOTIFICATIONS_SHOWN
+        ]
+    )
     return render(
         request,
         "core/inbox.html",
-        {"documents": documents, "notifications": notifications},
+        {
+            "documents": documents,
+            "notifications": notifications,
+            "notifications_shown": NOTIFICATIONS_SHOWN,
+        },
     )

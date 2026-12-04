@@ -38,6 +38,12 @@
     {% for unit in unreachable %}{{ unit }}{% if not forloop.last %}, {% endif %}{% endfor %}.
   </div>
   {% endif %}
+  {% if no_return %}
+  <div class="alert alert-warning">
+    Bu birimlere giden belge başlangıç birimine dönemez ve tamamlanamaz:
+    {% for unit in no_return %}{{ unit }}{% if not forloop.last %}, {% endif %}{% endfor %}.
+  </div>
+  {% endif %}
 </section>
 
 <form method="post" class="form">

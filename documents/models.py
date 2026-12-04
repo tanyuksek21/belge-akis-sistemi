@@ -3,9 +3,9 @@ from django.core.validators import RegexValidator
 from django.db import models
 from django.db.models import OuterRef, Subquery
 
-from .storage import stored_path
+from .storage import STORED_PATH_MAX_LENGTH, stored_path
 
-REFERENCE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
+REFERENCE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z"
 REFERENCE_MAX_LENGTH = 64
 
 reference_validator = RegexValidator(
@@ -21,7 +21,9 @@ def version_label(number):
 
 
 def version_upload_path(instance, filename):
-    return stored_path(instance.document_id, instance.original_filename)
+    return stored_path(
+        instance.document_id, instance.document.reference, instance.label, instance.original_filename
+    )
 
 
 class AppendOnlyModel(models.Model):
@@ -104,7 +106,7 @@ class DocumentVersion(AppendOnlyModel):
         Document, verbose_name="Belge", on_delete=models.PROTECT, related_name="versions"
     )
     number = models.PositiveIntegerField("Sıra")
-    file = models.FileField("Dosya", upload_to=version_upload_path, max_length=255)
+    file = models.FileField("Dosya", upload_to=version_upload_path, max_length=STORED_PATH_MAX_LENGTH)
     original_filename = models.CharField("Özgün dosya adı", max_length=255)
     size = models.PositiveBigIntegerField("Boyut (bayt)")
     sha256 = models.CharField("SHA-256", max_length=64)
@@ -138,6 +140,7 @@ class Movement(AppendOnlyModel):
     class Kind(models.TextChoices):
         FORWARD = "FORWARD", "Gönderim"
         RETURN = "RETURN", "İade"
+        REASSIGN = "REASSIGN", "Yönetici aktarımı"
 
     document = models.ForeignKey(
         Document, verbose_name="Belge", on_delete=models.PROTECT, related_name="movements"
@@ -159,6 +162,14 @@ class Movement(AppendOnlyModel):
         verbose_name="Versiyon",
         on_delete=models.PROTECT,
         related_name="movements",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="İşlemi yapan birim",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="performed_movements",
     )
     kind = models.CharField("Tür", max_length=10, choices=Kind.choices)
     note = models.CharField("Not", max_length=500, blank=True)
@@ -187,7 +198,7 @@ class Notification(models.Model):
     document = models.ForeignKey(
         Document, verbose_name="Belge", on_delete=models.CASCADE, related_name="notifications"
     )
-    message = models.CharField("Mesaj", max_length=700)
+    message = models.TextField("Mesaj")
     is_read = models.BooleanField("Okundu", default=False)
     created_at = models.DateTimeField("Tarih", auto_now_add=True)
 

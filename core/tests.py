@@ -65,3 +65,12 @@ class SettingsEnvironmentTests(TestCase):
 
     def test_debug_allows_missing_secret_key(self):
         self.assertEqual(self.load_settings(DEBUG="1").returncode, 0)
+
+
+class ConfigurationTests(TestCase):
+    def test_size_limit_middleware_runs_right_after_security_middleware(self):
+        self.assertEqual(settings.MIDDLEWARE[0], "django.middleware.security.SecurityMiddleware")
+        self.assertEqual(settings.MIDDLEWARE[1], "core.middleware.RequestSizeLimitMiddleware")
+
+    def test_data_upload_limit_is_not_tied_to_file_limit(self):
+        self.assertEqual(settings.DATA_UPLOAD_MAX_MEMORY_SIZE, 2_621_440)

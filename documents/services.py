@@ -6,8 +6,10 @@ from django.core.files import File
 from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
+from django.utils.text import Truncator
+from django.views.decorators.debug import sensitive_variables
 
-from flows.models import Flow
+from flows.models import UNIT_ORDERING, Flow
 
 from .models import (
     REFERENCE_MAX_LENGTH,
@@ -20,10 +22,15 @@ from .models import (
 from .storage import clean_original_name
 
 NOTE_MAX_LENGTH = 500
+NOTIFICATION_NOTE_LENGTH = 300
 
 
 class DocumentError(Exception):
     """Bir iş kuralı ihlal edildiğinde fırlatılır; ileti kullanıcıya gösterilebilir."""
+
+
+class WrongPassword(DocumentError):
+    """İmza için girilen şifre hatalıdır."""
 
 
 def max_upload_bytes():
@@ -59,6 +66,10 @@ def _clean_note(note, required=False):
     if len(note) > NOTE_MAX_LENGTH:
         raise DocumentError(f"Not en fazla {NOTE_MAX_LENGTH} karakter olabilir.")
     return note
+
+
+def _note_suffix(note):
+    return f" Not: {Truncator(note).chars(NOTIFICATION_NOTE_LENGTH)}" if note else ""
 
 
 def _lock(document):
@@ -163,13 +174,14 @@ def add_revision(document, unit, upload, note=""):
         return _create_version(document, unit, DocumentVersion.Action.REVISION, note, upload=upload)
 
 
+@sensitive_variables("password")
 def sign_document(document, unit, password, upload=None, note=""):
     note = _clean_note(note)
+    if not password or not unit.check_password(password):
+        raise WrongPassword("Şifre hatalı; belge imzalanmadı.")
     with transaction.atomic():
         document = _lock(document)
         _require_holder(document, unit)
-        if not password or not unit.check_password(password):
-            raise DocumentError("Şifre hatalı; belge imzalanmadı.")
         if upload is not None:
             validate_upload(upload)
         _touch(document)
@@ -203,26 +215,27 @@ def forward_document(document, unit, target, note=""):
             version=version,
             kind=Movement.Kind.FORWARD,
             note=note,
+            actor_id=unit.pk,
         )
         document.current_unit = target
         document.save(update_fields=["current_unit", "updated_at"])
         Notification.objects.create(
             recipient=target,
             document=document,
-            message=f"“{document.reference}” numaralı belge {unit} birimi tarafından size gönderildi.",
+            message=(
+                f"“{document.reference}” numaralı belge {unit} birimi tarafından size gönderildi."
+                f"{_note_suffix(note)}"
+            ),
         )
     return document
 
 
 def return_target(document, unit):
-    """Belgeyi bu birime en son gönderen birimi (yoksa None) döndürür."""
-    movement = (
-        document.movements.filter(kind=Movement.Kind.FORWARD, to_unit_id=unit.pk)
-        .select_related("from_unit")
-        .order_by("-id")
-        .first()
-    )
-    return movement.from_unit if movement else None
+    """Belge son hareketle bu birime gönderilmişse göndereni, değilse None döndürür."""
+    last = document.movements.select_related("from_unit").order_by("-id").first()
+    if last and last.kind == Movement.Kind.FORWARD and last.to_unit_id == unit.pk:
+        return last.from_unit
+    return None
 
 
 def return_document(document, unit, note):
@@ -232,7 +245,7 @@ def return_document(document, unit, note):
         _require_holder(document, unit)
         target = return_target(document, unit)
         if target is None:
-            raise DocumentError("Bu belge size başka bir birimden gelmediği için iade edilemez.")
+            raise DocumentError("Bu belge size başka bir birimden gönderilmediği için iade edilemez.")
         if not target.is_active:
             raise DocumentError("İade edilecek birim pasif durumda; belge iade edilemedi.")
         Movement.objects.create(
@@ -242,6 +255,7 @@ def return_document(document, unit, note):
             version=latest_version(document),
             kind=Movement.Kind.RETURN,
             note=note,
+            actor_id=unit.pk,
         )
         document.current_unit = target
         document.save(update_fields=["current_unit", "updated_at"])
@@ -249,8 +263,50 @@ def return_document(document, unit, note):
             recipient=target,
             document=document,
             message=(
-                f"“{document.reference}” numaralı belge {unit} birimi tarafından iade edildi. "
-                f"Not: {note}"
+                f"“{document.reference}” numaralı belge {unit} birimi tarafından iade edildi."
+                f"{_note_suffix(note)}"
+            ),
+        )
+    return document
+
+
+def reassign_targets(document):
+    return (
+        document.flow.units.filter(is_active=True)
+        .exclude(pk=document.current_unit_id)
+        .order_by(*UNIT_ORDERING)
+    )
+
+
+def reassign_document(document, admin, to_unit, note):
+    note = _clean_note(note, required=True)
+    if not admin.is_admin_unit:
+        raise DocumentError("Belgeyi yalnızca yönetici başka birime aktarabilir.")
+    with transaction.atomic():
+        document = _lock(document)
+        if document.status != Document.Status.ACTIVE:
+            raise DocumentError("Tamamlanan belgede değişiklik yapılamaz.")
+        target = reassign_targets(document).filter(pk=getattr(to_unit, "pk", to_unit)).first()
+        if target is None:
+            raise DocumentError("Belge seçilen birime aktarılamaz.")
+        previous = document.current_unit
+        Movement.objects.create(
+            document=document,
+            from_unit=previous,
+            to_unit=target,
+            version=latest_version(document),
+            kind=Movement.Kind.REASSIGN,
+            note=note,
+            actor_id=admin.pk,
+        )
+        document.current_unit = target
+        document.save(update_fields=["current_unit", "updated_at"])
+        Notification.objects.create(
+            recipient=target,
+            document=document,
+            message=(
+                f"“{document.reference}” numaralı belge yönetici tarafından size aktarıldı "
+                f"(önceki birim: {previous}).{_note_suffix(note)}"
             ),
         )
     return document
@@ -260,7 +316,7 @@ def can_complete(document, unit):
     return (
         document.status == Document.Status.ACTIVE
         and document.current_unit_id == unit.pk
-        and document.flow.start_unit_id == unit.pk
+        and document.created_by_id == unit.pk
         and document.movements.exists()
     )
 
@@ -269,8 +325,8 @@ def complete_document(document, unit):
     with transaction.atomic():
         document = _lock(document)
         _require_holder(document, unit)
-        if document.flow.start_unit_id != unit.pk:
-            raise DocumentError("Belgeyi yalnızca akışın başlangıç birimi tamamlayabilir.")
+        if document.created_by_id != unit.pk:
+            raise DocumentError("Belgeyi yalnızca belgeyi başlatan birim tamamlayabilir.")
         if not document.movements.exists():
             raise DocumentError("Belge henüz hiç dolaşmadığı için tamamlanamaz.")
         document.status = Document.Status.COMPLETED

@@ -36,6 +36,9 @@
       <button type="submit" class="btn btn-secondary btn-small">Tümünü okundu yap</button>
     </form>
   </div>
+  {% if unread_notification_count > notifications|length %}
+  <p class="muted">{{ unread_notification_count }} okunmamış bildirimden en yeni {{ notifications_shown }} tanesi gösteriliyor.</p>
+  {% endif %}
   <ul class="notice-list">
     {% for notification in notifications %}
     <li>

@@ -3,7 +3,17 @@ from django.contrib.auth.forms import BaseUserCreationForm
 from django.db import transaction
 from django.db.models import Q
 
-from .models import Unit
+from .models import Unit, deactivation_blocker
+
+
+class DeactivationGuardMixin:
+    def clean_is_active(self):
+        is_active = self.cleaned_data["is_active"]
+        if self.instance.pk and self.instance.is_active and not is_active:
+            blocker = deactivation_blocker(self.instance)
+            if blocker:
+                raise forms.ValidationError(blocker)
+        return is_active
 
 
 class UnitCreateForm(BaseUserCreationForm):
@@ -26,7 +36,7 @@ class UnitCreateForm(BaseUserCreationForm):
         return username
 
 
-class UnitUpdateForm(forms.ModelForm):
+class UnitUpdateForm(DeactivationGuardMixin, forms.ModelForm):
     class Meta:
         model = Unit
         fields = ("display_name", "kind", "is_active")

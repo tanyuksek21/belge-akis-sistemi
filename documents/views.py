@@ -1,25 +1,37 @@
 import logging
 
+from django.conf import settings
 from django.contrib import messages
+from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.core.exceptions import PermissionDenied
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_POST
 
 from accounts.permissions import admin_required
 from flows.models import Flow
 
 from . import services
-from .forms import DocumentCreateForm, ForwardForm, ReturnForm, RevisionForm, SignForm
+from .forms import (
+    DocumentCreateForm,
+    ForwardForm,
+    ReassignForm,
+    ReturnForm,
+    RevisionForm,
+    SignForm,
+)
 from .models import Document, DocumentVersion, Movement, Notification
 from .storage import download_name
 
 logger = logging.getLogger(__name__)
 
 DOCUMENTS_PER_PAGE = 25
+SIGN_FAILURES_KEY = "sign_failures"
+MAX_ID_DIGITS = 18
 
 
 def _flash_form_errors(request, form):
@@ -76,10 +88,15 @@ def document_detail(request, pk):
         versions = list(document.versions.select_related("created_by").order_by("-number"))
         context["versions"] = versions
         context["movements"] = document.movements.select_related(
-            "from_unit", "to_unit", "version"
+            "from_unit", "to_unit", "version", "actor"
         ).order_by("id")
     latest = versions[0] if versions else document.versions.select_related("created_by").order_by("-number").first()
     context["latest"] = latest
+    if holds:
+        context["last_movement"] = (
+            document.movements.select_related("from_unit").order_by("-id").first()
+        )
+    context["is_admin"] = unit.is_admin_unit
     can_act = holds and document.is_active
     context["can_act"] = can_act
     if can_act:
@@ -89,6 +106,8 @@ def document_detail(request, pk):
         context["return_form"] = ReturnForm()
         context["return_target"] = services.return_target(document, unit)
         context["can_complete"] = services.can_complete(document, unit)
+    if unit.is_admin_unit and document.is_active:
+        context["reassign_form"] = ReassignForm(document=document)
     return render(request, "documents/document_detail.html", context)
 
 
@@ -160,6 +179,7 @@ def document_revise(request, pk):
     return _act(request, pk, action)
 
 
+@sensitive_post_parameters("password")
 @login_required
 @require_POST
 def document_sign(request, pk):
@@ -168,15 +188,34 @@ def document_sign(request, pk):
     if not form.is_valid():
         _flash_form_errors(request, form)
         return redirect("document_detail", pk=pk)
-    data = form.cleaned_data
-
-    def action(document):
+    document = get_object_or_404(Document, pk=pk)
+    try:
         version = services.sign_document(
-            document, request.user, data["password"], data["file"], data["note"]
+            document,
+            request.user,
+            form.cleaned_data["password"],
+            form.cleaned_data["file"],
+            form.cleaned_data["note"],
         )
-        return f"Belge imzalandı ({version.label})."
-
-    return _act(request, pk, action)
+    except services.WrongPassword as error:
+        failures = request.session.get(SIGN_FAILURES_KEY, 0) + 1
+        if failures >= settings.SIGN_MAX_FAILURES:
+            logout(request)
+            messages.error(
+                request,
+                "Art arda çok sayıda yanlış imza şifresi girildiği için oturumunuz kapatıldı. "
+                "Devam etmek için yeniden giriş yapın.",
+            )
+            return redirect("login")
+        request.session[SIGN_FAILURES_KEY] = failures
+        remaining = settings.SIGN_MAX_FAILURES - failures
+        messages.error(request, f"{error} Kalan deneme hakkı: {remaining}.")
+    except services.DocumentError as error:
+        messages.error(request, str(error))
+    else:
+        request.session.pop(SIGN_FAILURES_KEY, None)
+        messages.success(request, f"Belge imzalandı ({version.label}).")
+    return redirect("document_detail", pk=pk)
 
 
 @login_required
@@ -208,6 +247,22 @@ def document_return(request, pk):
     def action(document):
         locked = services.return_document(document, request.user, form.cleaned_data["note"])
         return f"Belge {locked.current_unit} birimine iade edildi."
+
+    return _act(request, pk, action)
+
+
+@admin_required
+@require_POST
+def document_reassign(request, pk):
+    document = get_object_or_404(Document.objects.select_related("flow"), pk=pk)
+    form = ReassignForm(request.POST, document=document)
+    if not form.is_valid():
+        _flash_form_errors(request, form)
+        return redirect("document_detail", pk=pk)
+
+    def action(locked):
+        services.reassign_document(locked, request.user, form.cleaned_data["target"], form.cleaned_data["note"])
+        return f"Belge {form.cleaned_data['target']} birimine aktarıldı."
 
     return _act(request, pk, action)
 
@@ -258,7 +313,7 @@ def document_all(request):
         documents = documents.filter(status=status)
     else:
         status = ""
-    if flow_id.isdigit():
+    if flow_id.isascii() and flow_id.isdigit() and len(flow_id) <= MAX_ID_DIGITS:
         documents = documents.filter(flow_id=int(flow_id))
     else:
         flow_id = ""

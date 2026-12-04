@@ -16,11 +16,35 @@
     {% if document.completed_at %}<dt>Tamamlanma</dt><dd>{{ document.completed_at|date:"d.m.Y H:i" }}</dd>{% endif %}
   </dl>
   {% if not holds %}
+  {% if can_history %}
+  <p class="muted">Belge şu an {{ document.current_unit }} biriminde. Güncel dosyayı yalnızca elinde tutan birim indirebilir; tüm versiyonları aşağıdaki listeden indirebilirsiniz.</p>
+  {% else %}
   <p class="muted">Belge şu an {{ document.current_unit }} biriminde; dosyaya yalnızca belgeyi elinde tutan birim erişebilir.</p>
+  {% endif %}
   {% elif not document.is_active %}
   <p class="muted">Belge tamamlandı; üzerinde değişiklik yapılamaz.</p>
   {% endif %}
 </section>
+
+{% if holds %}
+<section class="card">
+  <h2>Son hareket</h2>
+  <dl class="details">
+    {% if last_movement %}
+    <dt>Kimden</dt><dd>{% if last_movement.kind == 'REASSIGN' %}Yönetici aktarımı (önceki birim: {{ last_movement.from_unit }}){% else %}{{ last_movement.from_unit }}{% endif %}</dd>
+    <dt>Tür</dt><dd>{{ last_movement.get_kind_display }}</dd>
+    <dt>Tarih</dt><dd>{{ last_movement.created_at|date:"d.m.Y H:i" }}</dd>
+    <dt>Not</dt><dd>{% if last_movement.note %}{{ last_movement.note }}{% else %}<span class="muted">Not yazılmadı</span>{% endif %}</dd>
+    {% else %}
+    <dt>Hareket</dt><dd><span class="muted">Belgeyi siz başlattınız; henüz hareket yok.</span></dd>
+    {% endif %}
+    {% if latest %}
+    <dt>Son versiyon</dt><dd>{{ latest.label }}: {{ latest.get_action_display }}, {{ latest.created_by }}, {{ latest.created_at|date:"d.m.Y H:i" }}</dd>
+    <dt>Versiyon notu</dt><dd>{% if latest.note %}{{ latest.note }}{% else %}<span class="muted">Not yazılmadı</span>{% endif %}</dd>
+    {% endif %}
+  </dl>
+</section>
+{% endif %}
 
 {% if can_act %}
 <section class="card card-form">
@@ -67,7 +91,7 @@
 {% if return_target %}
 <section class="card card-form">
   <h2>İade et</h2>
-  <p class="muted">Belge size en son {{ return_target }} tarafından gönderildi. İade ederseniz belge ona geri döner ve bildirim gider.</p>
+  <p class="muted">Belge size {{ return_target }} tarafından gönderildi. İade ederseniz belge ona geri döner ve bildirim gider.</p>
   <form method="post" action="{% url 'document_return' document.pk %}" class="form">
     {% csrf_token %}
     {% include "includes/form_field.html" with field=return_form.note %}
@@ -79,13 +103,26 @@
 {% if can_complete %}
 <section class="card card-form">
   <h2>Tamamla</h2>
-  <p class="muted">Belge akışı dolaştı ve başlangıç birimine döndü. Tamamlanan belgede değişiklik yapılamaz.</p>
+  <p class="muted">Belge dolaştı ve belgeyi başlatan birime döndü. Tamamlanan belgede değişiklik yapılamaz.</p>
   <form method="post" action="{% url 'document_complete' document.pk %}" class="form">
     {% csrf_token %}
     <div class="form-actions"><button type="submit" class="btn">Belgeyi tamamla</button></div>
   </form>
 </section>
 {% endif %}
+{% endif %}
+
+{% if reassign_form %}
+<section class="card card-form">
+  <h2>Belgeyi başka birime aktar</h2>
+  <p class="muted">Yönetici olarak belgeyi, akış seçeneklerinden bağımsız biçimde akışın katılımcısı olan aktif bir birime aktarabilirsiniz. Aktarma geçmişte yönetici aktarımı olarak görünür ve yeni birime bildirim gider.</p>
+  <form method="post" action="{% url 'document_reassign' document.pk %}" class="form">
+    {% csrf_token %}
+    {% include "includes/form_field.html" with field=reassign_form.target %}
+    {% include "includes/form_field.html" with field=reassign_form.note %}
+    <div class="form-actions"><button type="submit" class="btn btn-danger">Aktar</button></div>
+  </form>
+</section>
 {% endif %}
 
 {% if can_history %}
@@ -120,9 +157,9 @@
     {% for movement in movements %}
     <li>
       <div><strong>{{ movement.from_unit }}</strong> → <strong>{{ movement.to_unit }}</strong>
-        <span class="badge {% if movement.kind == 'RETURN' %}badge-off{% else %}badge-info{% endif %}">{{ movement.get_kind_display }}</span>
+        <span class="badge {% if movement.kind == 'RETURN' %}badge-off{% elif movement.kind == 'REASSIGN' %}badge-on{% else %}badge-info{% endif %}">{{ movement.get_kind_display }}</span>
         <span class="badge">{{ movement.version.label }}</span></div>
-      <div class="muted small">{{ movement.created_at|date:"d.m.Y H:i" }}</div>
+      <div class="muted small">{{ movement.created_at|date:"d.m.Y H:i" }}{% if movement.kind == 'REASSIGN' and movement.actor %}, aktaran yönetici: {{ movement.actor }}{% endif %}</div>
       {% if movement.note %}<div>{{ movement.note }}</div>{% endif %}
     </li>
     {% endfor %}

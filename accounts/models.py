@@ -1,5 +1,20 @@
+from django.apps import apps
 from django.contrib.auth.models import AbstractUser
 from django.db import models
+
+
+def deactivation_blocker(unit):
+    """Birim pasife alınamıyorsa nedenini (Türkçe metin), alınabiliyorsa None döndürür."""
+    document_model = apps.get_model("documents", "Document")
+    count = document_model.objects.filter(
+        current_unit=unit, status=document_model.Status.ACTIVE
+    ).count()
+    if count:
+        return (
+            f"Bu birimde bekleyen {count} belge var; "
+            "önce belgeleri gönderin ya da aktarın."
+        )
+    return None
 
 
 class Unit(AbstractUser):

@@ -6,10 +6,15 @@ from django.utils.text import slugify
 
 MAX_ORIGINAL_NAME_LENGTH = 255
 MAX_EXTENSION_LENGTH = 10
+STORED_PATH_MAX_LENGTH = 255
+STORED_REFERENCE_MAX_LENGTH = 64
+STORED_LABEL_MAX_LENGTH = 16
 
 _TURKISH = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _SAFE_EXTENSION = re.compile(r"^\.[a-z0-9]{1,%d}$" % MAX_EXTENSION_LENGTH)
+_UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]")
+_DOT_RUNS = re.compile(r"\.{2,}")
 
 
 def clean_original_name(name):
@@ -34,8 +39,20 @@ def safe_extension(name):
     return ext if _SAFE_EXTENSION.match(ext) else ""
 
 
-def stored_path(document_id, original_name):
-    return f"documents/{document_id}/{uuid.uuid4().hex}{safe_extension(original_name)}"
+def _safe_part(text, max_length, fallback):
+    text = _DOT_RUNS.sub(".", _UNSAFE_NAME_CHARS.sub("_", str(text or "")))
+    return text.lstrip(".")[:max_length] or fallback
+
+
+def stored_path(document_id, reference, label, original_name):
+    directory = f"documents/{int(document_id)}/"
+    tail = "_{}_{}{}".format(
+        _safe_part(label, STORED_LABEL_MAX_LENGTH, "v"),
+        uuid.uuid4().hex[:12],
+        safe_extension(original_name),
+    )
+    room = min(STORED_REFERENCE_MAX_LENGTH, STORED_PATH_MAX_LENGTH - len(directory) - len(tail))
+    return directory + _safe_part(reference, max(room, 1), "belge") + tail
 
 
 def ascii_slug(text):

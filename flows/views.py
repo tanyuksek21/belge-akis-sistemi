@@ -62,6 +62,7 @@ def flow_transitions(request, pk):
         "form": form,
         "summary": summary,
         "unreachable": list(flow.unreachable_units()),
+        "no_return": list(flow.units_without_return_path()),
         "inactive_units": inactive_units,
         "start_inactive": not flow.start_unit.is_active,
         "start_has_no_exit": all(unit.pk != flow.start_unit_id for unit, _ in summary),

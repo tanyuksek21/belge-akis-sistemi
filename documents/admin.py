@@ -48,7 +48,7 @@ class DocumentVersionAdmin(ReadOnlyAdmin):
 
 @admin.register(Movement)
 class MovementAdmin(ReadOnlyAdmin):
-    list_display = ("document", "kind", "from_unit", "to_unit", "version", "created_at")
+    list_display = ("document", "kind", "from_unit", "to_unit", "actor", "version", "created_at")
     list_filter = ("kind",)
     search_fields = ("document__reference",)
 

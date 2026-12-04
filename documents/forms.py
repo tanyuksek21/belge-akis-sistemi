@@ -81,3 +81,15 @@ class ForwardForm(forms.Form):
 
 class ReturnForm(forms.Form):
     note = note_field(required=True, label="İade nedeni")
+
+
+class ReassignForm(forms.Form):
+    target = forms.ModelChoiceField(
+        label="Aktarılacak birim", queryset=None, empty_label="Birim seçin"
+    )
+    note = note_field(required=True, label="Aktarma nedeni")
+
+    def __init__(self, *args, document, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["target"].queryset = services.reassign_targets(document)
+        self.fields["target"].label_from_instance = lambda target: f"{target} ({target.username})"

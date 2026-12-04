@@ -69,6 +69,26 @@ class Flow(models.Model):
                     stack.append(target)
         return self.units.exclude(pk__in=reached).order_by(*UNIT_ORDERING)
 
+    def units_without_return_path(self):
+        forward = defaultdict(set)
+        backward = defaultdict(set)
+        for from_id, to_id in self.transitions.values_list("from_unit_id", "to_unit_id"):
+            forward[from_id].add(to_id)
+            backward[to_id].add(from_id)
+
+        def reach(edges):
+            seen = {self.start_unit_id}
+            stack = [self.start_unit_id]
+            while stack:
+                for other in edges[stack.pop()]:
+                    if other not in seen:
+                        seen.add(other)
+                        stack.append(other)
+            return seen
+
+        stranded = reach(forward) - reach(backward)
+        return self.units.filter(pk__in=stranded).order_by(*UNIT_ORDERING)
+
     def transition_map(self):
         targets = defaultdict(list)
         sources = {}

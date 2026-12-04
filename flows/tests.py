@@ -53,6 +53,20 @@ class FlowModelTests(FlowFixtureMixin, TestCase):
         self.assertFalse(self.flow.can_send(self.b, self.b))
         self.assertFalse(self.flow.can_send(self.c, self.a))
 
+    def test_units_without_return_path(self):
+        self.assertEqual(list(self.flow.units_without_return_path()), [self.c])
+        FlowTransition.objects.create(flow=self.flow, from_unit=self.c, to_unit=self.b)
+        self.assertEqual(list(self.flow.units_without_return_path()), [])
+
+    def test_units_without_return_path_handles_cycles_and_unreachable_units(self):
+        self.flow.transitions.filter(from_unit=self.b, to_unit=self.a).delete()
+        FlowTransition.objects.create(flow=self.flow, from_unit=self.c, to_unit=self.b)
+        self.assertEqual(list(self.flow.units_without_return_path()), [self.c, self.b])
+        self.flow.units.add(self.d)
+        self.assertNotIn(self.d, self.flow.units_without_return_path())
+        FlowTransition.objects.create(flow=self.flow, from_unit=self.c, to_unit=self.a)
+        self.assertEqual(list(self.flow.units_without_return_path()), [])
+
     def test_unreachable_units(self):
         self.assertEqual(list(self.flow.unreachable_units()), [])
         self.flow.transitions.filter(from_unit=self.a).delete()
@@ -141,6 +155,17 @@ class AccessTests(FlowFixtureMixin, TestCase):
 class FlowDesignTests(FlowFixtureMixin, TestCase):
     def setUp(self):
         self.client.force_login(self.admin)
+
+    def test_transitions_page_warns_about_units_without_return_path(self):
+        url = reverse("flow_transitions", args=[self.flow.pk])
+        response = self.client.get(url)
+        self.assertContains(response, "başlangıç birimine dönemez ve tamamlanamaz")
+        self.assertEqual(response.context["no_return"], [self.c])
+        saved = self.client.post(url, {f"to_{self.a.pk}": [self.b.pk], f"to_{self.b.pk}": [self.c.pk]})
+        self.assertRedirects(saved, url)
+        self.assertEqual(self.flow.transitions.count(), 2)
+        FlowTransition.objects.create(flow=self.flow, from_unit=self.c, to_unit=self.a)
+        self.assertNotContains(self.client.get(url), "başlangıç birimine dönemez")
 
     def test_create_flow_and_save_transitions_end_to_end(self):
         response = self.client.post(

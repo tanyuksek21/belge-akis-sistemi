@@ -17,6 +17,7 @@ urlpatterns = [
     path("belgeler/<int:pk>/imzala/", views.document_sign, name="document_sign"),
     path("belgeler/<int:pk>/gonder/", views.document_forward, name="document_forward"),
     path("belgeler/<int:pk>/iade/", views.document_return, name="document_return"),
+    path("belgeler/<int:pk>/aktar/", views.document_reassign, name="document_reassign"),
     path("belgeler/<int:pk>/tamamla/", views.document_complete, name="document_complete"),
     path("bildirimler/okundu/", views.notification_read_all, name="notification_read_all"),
     path("bildirimler/<int:pk>/okundu/", views.notification_read, name="notification_read"),
