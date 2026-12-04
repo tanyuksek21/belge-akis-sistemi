@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Geçişler: {{ flow.name }} - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>{{ flow.name }}</h1>
+  <ol class="steps">
+    <li><a href="{% url 'flow_update' flow.pk %}">1. Temel bilgiler</a></li>
+    <li class="current">2. Geçişler</li>
+  </ol>
+
+  <h2>Akış özeti</h2>
+  <p class="muted">Başlangıç birimi: <strong>{{ flow.start_unit }}</strong></p>
+  {% if summary %}
+  <ul class="summary">
+    {% for unit, targets in summary %}
+    <li><strong>{{ unit }}</strong> &rarr; {% for target in targets %}{{ target }}{% if not forloop.last %}, {% endif %}{% endfor %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">Henüz geçiş tanımlanmadı.</p>
+  {% endif %}
+
+  {% if start_has_no_exit %}
+  <div class="alert alert-warning">Başlangıç birimi ({{ flow.start_unit }}) için hiç çıkış tanımlı değil; belge ilk adımdan ilerleyemez.</div>
+  {% endif %}
+  {% if unreachable %}
+  <div class="alert alert-warning">
+    Başlangıç biriminden ulaşılamayan birimler var:
+    {% for unit in unreachable %}{{ unit }}{% if not forloop.last %}, {% endif %}{% endfor %}.
+  </div>
+  {% endif %}
+</section>
+
+<form method="post" class="form">
+  {% csrf_token %}
+  {% include "includes/form_errors.html" %}
+  <div class="unit-cards">
+    {% for unit, field in form.rows %}
+    <fieldset class="unit-card{% if field.errors %} has-error{% endif %}">
+      <legend>{{ unit }}{% if unit.pk == flow.start_unit_id %} <span class="badge badge-on">Başlangıç</span>{% endif %}</legend>
+      <p class="muted">Bu birim belgeyi kimlere gönderebilir?</p>
+      {{ field.errors }}
+      {% if field.field.choices %}
+      <div class="check-grid">
+        {% for choice in field %}
+        <label class="check">{{ choice.tag }} <span>{{ choice.choice_label }}</span></label>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="muted">Akışta seçilebilecek başka birim yok.</p>
+      {% endif %}
+    </fieldset>
+    {% endfor %}
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn">Geçişleri kaydet</button>
+    <a class="btn btn-secondary" href="{% url 'flow_list' %}">Akış listesi</a>
+  </div>
+</form>
+{% endblock %}

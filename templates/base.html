@@ -14,13 +14,23 @@
       <span class="brand-title">Belge Akış Sistemi</span>
     </a>
     {% if user.is_authenticated %}
+    {% with current=request.resolver_match.url_name|default:"" %}
+    <nav class="main-nav" aria-label="Ana menü">
+      <a href="{% url 'inbox' %}"{% if current == "inbox" %} class="active" aria-current="page"{% endif %}>Gelen Kutusu</a>
+      {% if user.is_admin_unit %}
+      <a href="{% url 'flow_list' %}"{% if current|slice:":5" == "flow_" %} class="active" aria-current="page"{% endif %}>Akışlar</a>
+      <a href="{% url 'unit_list' %}"{% if current|slice:":5" == "unit_" %} class="active" aria-current="page"{% endif %}>Birimler</a>
+      {% endif %}
+    </nav>
     <div class="user-box">
       <span class="user-name">{{ user }}</span>
+      <a class="nav-link{% if current == "password_change" %} active{% endif %}" href="{% url 'password_change' %}">Şifre değiştir</a>
       <form method="post" action="{% url 'logout' %}">
         {% csrf_token %}
         <button type="submit" class="btn btn-secondary">Çıkış</button>
       </form>
     </div>
+    {% endwith %}
     {% endif %}
   </header>
 

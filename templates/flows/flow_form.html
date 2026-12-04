@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{% if flow %}Akışı düzenle{% else %}Yeni akış{% endif %} - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card card-form">
+  <h1>{% if flow %}Akışı düzenle{% else %}Yeni akış{% endif %}</h1>
+  <ol class="steps">
+    <li class="current">1. Temel bilgiler</li>
+    <li>2. Geçişler</li>
+  </ol>
+  <form method="post" class="form">
+    {% csrf_token %}
+    {% include "includes/form_errors.html" %}
+    {% include "includes/form_field.html" with field=form.name %}
+    {% include "includes/form_field.html" with field=form.description %}
+    {% include "includes/form_field.html" with field=form.start_unit %}
+    <fieldset class="field{% if form.units.errors %} has-error{% endif %}">
+      <legend>{{ form.units.label }}</legend>
+      {{ form.units.errors }}
+      <div class="check-grid">
+        {% for choice in form.units %}
+        <label class="check">{{ choice.tag }} <span>{{ choice.choice_label }}</span></label>
+        {% endfor %}
+      </div>
+      <div class="help">{{ form.units.help_text }}</div>
+    </fieldset>
+    {% include "includes/form_field.html" with field=form.is_active %}
+    <div class="form-actions">
+      <button type="submit" class="btn">Kaydet ve geçişlere ilerle</button>
+      {% if flow %}<a class="btn btn-secondary" href="{% url 'flow_transitions' flow.pk %}">Geçişlere git</a>{% endif %}
+      <a class="btn btn-secondary" href="{% url 'flow_list' %}">Vazgeç</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

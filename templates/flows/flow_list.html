@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Akışlar - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="page-head">
+    <h1>Akışlar</h1>
+    <a class="btn" href="{% url 'flow_create' %}">Yeni akış</a>
+  </div>
+  {% if flows %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>Ad</th><th>Başlangıç birimi</th><th>Katılımcı</th><th>Durum</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for flow in flows %}
+        <tr>
+          <td>{{ flow.name }}</td>
+          <td>{{ flow.start_unit }}</td>
+          <td>{{ flow.unit_count }}</td>
+          <td>{% if flow.is_active %}<span class="badge badge-on">Aktif</span>{% else %}<span class="badge badge-off">Pasif</span>{% endif %}</td>
+          <td class="actions">
+            <a href="{% url 'flow_update' flow.pk %}">Düzenle</a>
+            <a href="{% url 'flow_transitions' flow.pk %}">Geçişler</a>
+            <a class="danger-link" href="{% url 'flow_delete' flow.pk %}">Sil</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">Henüz akış tanımlanmadı.</p>
+  {% endif %}
+</section>
+{% endblock %}

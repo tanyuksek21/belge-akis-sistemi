@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{% if unit %}Birimi düzenle{% else %}Yeni birim{% endif %} - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card card-form">
+  <h1>{% if unit %}Birimi düzenle{% else %}Yeni birim{% endif %}</h1>
+  {% if unit %}<p class="muted">Kullanıcı adı: <strong>{{ unit.username }}</strong></p>{% endif %}
+  <form method="post" class="form">
+    {% csrf_token %}
+    {% include "includes/form_errors.html" %}
+    {% if not unit %}{% include "includes/form_field.html" with field=form.username %}{% endif %}
+    {% include "includes/form_field.html" with field=form.display_name %}
+    {% include "includes/form_field.html" with field=form.kind %}
+    {% if unit %}
+    {% include "includes/form_field.html" with field=form.is_active %}
+    {% else %}
+    {% include "includes/form_field.html" with field=form.password1 %}
+    {% include "includes/form_field.html" with field=form.password2 %}
+    {% endif %}
+    <div class="form-actions">
+      <button type="submit" class="btn">Kaydet</button>
+      {% if unit %}<a class="btn btn-secondary" href="{% url 'unit_set_password' unit.pk %}">Şifre belirle</a>{% endif %}
+      <a class="btn btn-secondary" href="{% url 'unit_list' %}">Vazgeç</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

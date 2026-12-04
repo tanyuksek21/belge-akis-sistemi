@@ -2,7 +2,28 @@
 
 Girne Amerikan Üniversitesi (GAU) için okul belgelerinin (ör. diploma başvuru formu) birimler arasında önceden tanımlı akışlar üzerinden dolaştığı bir web uygulaması. Sistem belge içeriğini okumaz; yalnızca dosyayı taşır, versiyonlar ve kimin ne yaptığını kaydeder. Fakülte/bölüm/kişi ayrımı yoktur: hepsi "birim"dir ve her birimin kendi kullanıcı adı ve şifresi vardır. Öğrenciler de kullanıcı olabilir.
 
-Bu aşamada: proje iskeleti, özel kullanıcı modeli (`accounts.Unit`), giriş/çıkış ve boş "Gelen Kutusu" sayfası. Akış tanımı (`flows`) ve belge (`documents`) uygulamaları sonraki aşamalarda eklenecek.
+Şu an: proje iskeleti, özel kullanıcı modeli (`accounts.Unit`), giriş/çıkış, boş "Gelen Kutusu" sayfası, yönetici için birim yönetimi ve akış tasarlama (`flows`). Belge (`documents`) uygulaması sonraki aşamada eklenecek.
+
+## Ekranlar
+
+| Adres | Açıklama | Kimler |
+|---|---|---|
+| `/` | Gelen Kutusu | giriş yapmış herkes |
+| `/sifre/` | Kendi şifresini değiştirme | giriş yapmış herkes |
+| `/birimler/` | Birim listesi (tür filtresi, arama, sayfalama); yeni birim, düzenleme, pasife alma, şifre belirleme | yönetici |
+| `/akislar/` | Akış listesi; yeni akış, düzenleme, silme | yönetici |
+| `/akislar/<id>/duzenle/` | Akış adımı 1: ad, başlangıç birimi, katılımcı birimler | yönetici |
+| `/akislar/<id>/gecisler/` | Akış adımı 2: her birimin belgeyi kimlere gönderebileceği, akış özeti ve uyarılar | yönetici |
+
+Birimler silinmez, pasife alınır. Yönetici kendi hesabını pasife alamaz ve türünü değiştiremez.
+
+## Örnek veri
+
+```sh
+python manage.py seed_demo [--password ŞİFRE]
+```
+
+Örnek birimleri (`yonetici`, `ogrenci_isleri`, `sekreter_bilgisayar`, `danisman_1`, `ogrenci_1` vb.) ve "Diploma Başvuru Formu" ile "Ders Muafiyet Dilekçesi" akışlarını oluşturur. Komut tekrar çalıştırılabilir; var olan birim ve akışlara dokunmaz. Yeni birimlerin şifresi `--password` argümanından, yoksa `DEMO_PASSWORD` ortam değişkeninden alınır; ikisi de yoksa rastgele bir şifre üretilip bir kez ekrana yazılır.
 
 ## Yerel çalıştırma
 

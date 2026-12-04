@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Akışı sil - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card card-form">
+  <h1>Akışı sil</h1>
+  {% if blocker %}
+  <div class="alert alert-error">{{ blocker }}</div>
+  <a class="btn btn-secondary" href="{% url 'flow_list' %}">Akış listesi</a>
+  {% else %}
+  <p>“{{ flow.name }}” akışı ve tüm geçişleri silinecek. Bu işlem geri alınamaz.</p>
+  <form method="post" class="form">
+    {% csrf_token %}
+    <div class="form-actions">
+      <button type="submit" class="btn btn-danger">Evet, sil</button>
+      <a class="btn btn-secondary" href="{% url 'flow_list' %}">Vazgeç</a>
+    </div>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Birimler - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="page-head">
+    <h1>Birimler</h1>
+    <a class="btn" href="{% url 'unit_create' %}">Yeni birim</a>
+  </div>
+
+  <form method="get" class="toolbar">
+    <input type="search" name="q" value="{{ query }}" placeholder="Kullanıcı adı veya görünen ad" aria-label="Ara">
+    <select name="tur" aria-label="Tür">
+      <option value="">Tüm türler</option>
+      {% for value, label in kinds %}
+      <option value="{{ value }}"{% if value == kind %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-secondary">Filtrele</button>
+    {% if query or kind %}<a href="{% url 'unit_list' %}">Temizle</a>{% endif %}
+  </form>
+
+  {% if page.object_list %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>Kullanıcı adı</th><th>Görünen ad</th><th>Tür</th><th>Durum</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for unit in page.object_list %}
+        <tr>
+          <td>{{ unit.username }}</td>
+          <td>{{ unit.display_name }}</td>
+          <td>{{ unit.get_kind_display }}</td>
+          <td>{% if unit.is_active %}<span class="badge badge-on">Aktif</span>{% else %}<span class="badge badge-off">Pasif</span>{% endif %}</td>
+          <td class="actions">
+            <a href="{% url 'unit_update' unit.pk %}">Düzenle</a>
+            <a href="{% url 'unit_set_password' unit.pk %}">Şifre belirle</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">Kayıtlı birim bulunamadı.</p>
+  {% endif %}
+
+  {% if page.paginator.num_pages > 1 %}
+  <nav class="pagination" aria-label="Sayfalar">
+    {% if page.has_previous %}<a href="?{% if filter_params %}{{ filter_params }}&amp;{% endif %}page={{ page.previous_page_number }}">Önceki</a>{% endif %}
+    <span>Sayfa {{ page.number }} / {{ page.paginator.num_pages }} ({{ page.paginator.count }} birim)</span>
+    {% if page.has_next %}<a href="?{% if filter_params %}{{ filter_params }}&amp;{% endif %}page={{ page.next_page_number }}">Sonraki</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

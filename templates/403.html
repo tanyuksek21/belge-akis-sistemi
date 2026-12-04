@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Erişim yok - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Erişim yok</h1>
+  <p class="muted">Bu sayfayı görüntüleme yetkiniz bulunmuyor.</p>
+  <a class="btn btn-secondary" href="{% url 'inbox' %}">Gelen Kutusu</a>
+</section>
+{% endblock %}
