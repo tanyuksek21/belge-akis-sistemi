@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Giriş - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card card-narrow">
+  <h1>Giriş</h1>
+  {% if form.errors %}
+  <p class="message error">Kullanıcı adı veya şifre hatalı.</p>
+  {% endif %}
+  <form method="post" class="form">
+    {% csrf_token %}
+    <label for="{{ form.username.id_for_label }}">Kullanıcı adı</label>
+    {{ form.username }}
+    <label for="{{ form.password.id_for_label }}">Şifre</label>
+    {{ form.password }}
+    <input type="hidden" name="next" value="{{ next }}">
+    <button type="submit" class="btn">Giriş yap</button>
+  </form>
+</section>
+{% endblock %}

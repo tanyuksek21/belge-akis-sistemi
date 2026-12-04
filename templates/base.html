@@ -1,0 +1,38 @@
+{% load static %}<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Belge Akış Sistemi{% endblock %}</title>
+  {% if brand_favicon %}<link rel="icon" href="{% static brand_favicon %}">{% endif %}
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="{% url 'inbox' %}">
+      {% if brand_logo %}<img class="brand-logo" src="{% static brand_logo %}" alt="GAU">{% endif %}
+      <span class="brand-title">Belge Akış Sistemi</span>
+    </a>
+    {% if user.is_authenticated %}
+    <div class="user-box">
+      <span class="user-name">{{ user }}</span>
+      <form method="post" action="{% url 'logout' %}">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-secondary">Çıkış</button>
+      </form>
+    </div>
+    {% endif %}
+  </header>
+
+  <main class="container">
+    {% if messages %}
+    <ul class="messages">
+      {% for message in messages %}
+      <li class="message {{ message.tags }}">{{ message }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>
