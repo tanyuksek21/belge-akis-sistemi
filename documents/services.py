@@ -301,7 +301,19 @@ def reassign_document(document, admin, to_unit, note):
         target = reassign_targets(document).filter(pk=getattr(to_unit, "pk", to_unit)).first()
         if target is None:
             raise DocumentError("Belge seçilen birime aktarılamaz.")
-        target = _lock_active_unit(target.pk, "Belge seçilen birime aktarılamaz.")
+        # Birim satırları pk sırasıyla kilitlenir (önce belge, sonra birimler); işlemi yapan yönetici
+        # de kilitlenir ki eşzamanlı silme, hareket kaydı yazılırken birimi ortadan kaldıramasın.
+        locked_units = {
+            unit.pk: unit
+            for unit in Unit.objects.select_for_update(of=("self",))
+            .filter(pk__in={admin.pk, target.pk})
+            .order_by("pk")
+        }
+        if admin.pk not in locked_units:
+            raise DocumentError("Yönetici hesabı bulunamadı; belge aktarılamadı.")
+        target = locked_units.get(target.pk)
+        if target is None or not target.is_active:
+            raise DocumentError("Belge seçilen birime aktarılamaz.")
         previous = document.current_unit
         Movement.objects.create(
             document=document,

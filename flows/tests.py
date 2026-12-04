@@ -467,3 +467,46 @@ class SeedDemoTests(TestCase):
         self.run_seed()
         second = self.run_seed()
         self.assertNotIn("Uyarı", second)
+
+
+class UnitDeletedDuringSaveTests(FlowFixtureMixin, TestCase):
+    """Kayıt sırasında birim silinirse 500 yerine kullanıcı iletisi gösterilir."""
+
+    GONE = "Birimlerden biri bu sırada silinmiş"
+
+    def setUp(self):
+        self.client.force_login(self.admin)
+
+    def delete_then_lock(self, unit):
+        from . import forms
+
+        real = forms.lock_units
+
+        def wrapper(unit_ids):
+            Unit.objects.filter(pk=unit.pk).delete()
+            return real(unit_ids)
+
+        return mock.patch.object(forms, "lock_units", side_effect=wrapper)
+
+    def test_flow_create_with_deleted_unit(self):
+        data = {"name": "Yeni", "start_unit": self.a.pk, "units": [self.b.pk, self.d.pk], "is_active": "on"}
+        with self.delete_then_lock(self.d):
+            response = self.client.post(reverse("flow_create"), data)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.GONE)
+        self.assertFalse(Flow.objects.filter(name="Yeni").exists())
+
+    def test_flow_update_with_deleted_unit(self):
+        data = {"name": "Test Akışı", "start_unit": self.a.pk, "units": [self.b.pk, self.d.pk], "is_active": "on"}
+        with self.delete_then_lock(self.d):
+            response = self.client.post(reverse("flow_update", args=[self.flow.pk]), data)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.GONE)
+        self.assertNotIn(self.d.pk, set(self.flow.units.values_list("pk", flat=True)))
+
+    def test_transitions_with_deleted_unit(self):
+        url = reverse("flow_transitions", args=[self.flow.pk])
+        with self.delete_then_lock(self.c):
+            response = self.client.post(url, {f"to_{self.a.pk}": [self.b.pk, self.c.pk]})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.GONE)

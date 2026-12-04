@@ -14,7 +14,7 @@ Girne Amerikan Üniversitesi (GAU) için okul belgelerinin (ör. diploma başvur
 | `/belgeler/gonderilenler/` | Başlattığım veya üzerimden geçen belgeler | giriş yapmış herkes |
 | `/belgeler/tumu/` | Tüm belgeler (numara araması, akış ve durum filtresi) | yönetici |
 | `/sifre/` | Kendi şifresini değiştirme | giriş yapmış herkes |
-| `/birimler/` | Birim listesi (tür filtresi, arama, sayfalama); yeni birim, düzenleme, pasife alma, şifre belirleme | yönetici |
+| `/birimler/` | Birim listesi (tür filtresi, arama, sayfalama); yeni birim, düzenleme, pasife alma, şifre belirleme, izsiz birimi silme (`/birimler/<id>/sil/`) | yönetici |
 | `/akislar/` | Akış listesi; yeni akış, düzenleme, silme | yönetici |
 | `/akislar/<id>/duzenle/` | Akış adımı 1: ad, başlangıç birimi, katılımcı birimler | yönetici |
 | `/akislar/<id>/gecisler/` | Akış adımı 2: her birimin belgeyi kimlere gönderebileceği, akış özeti ve uyarılar | yönetici |
@@ -36,7 +36,7 @@ Sistem dosyanın içeriğini okumaz; yalnızca saklar ve taşır. Her dosya tür
 - **Dosya saklama:** Dosyalar `MEDIA_ROOT/documents/<belge_id>/<numara>_<versiyon>_<12 haneli rastgele ek><uzantı>` adıyla saklanır (ör. `documents/12/20201234_A1_3f9c0a7b21de.pdf`); numara doğrulanmış karakterlerden oluşur, kullanıcının verdiği dosya adı yalnızca veritabanında tutulur. Dosyalar `MEDIA_URL` üzerinden sunulmaz; yalnızca yetki denetimli indirme adresinden, `<numara>_<akış-adı>_<versiyon>.<uzantı>` adıyla ve her zaman `application/octet-stream` olarak iner. `MEDIA_ROOT` yedeklenmelidir.
 - **Boyut sınırı:** `MAX_UPLOAD_MB` (varsayılan 25). Boş dosya reddedilir. Ayrıca bildirilen istek boyutu `MAX_UPLOAD_MB + 1` MB'ı aşan istekler (girişsiz olanlar dahil) gövde okunmadan 413 ile reddedilir; geçersiz `Content-Length` 400 döner. Ters vekil (nginx vb.) kullanılıyorsa onun gövde sınırı da buna uygun olmalıdır.
 
-Birimler silinmez, pasife alınır; Django yönetim panelinde de silme kapalıdır (silme sayfası ve toplu silme eylemi yoktur). Belgesi olan akış silinemez (pasife alınabilir). Kayıttan sonra en az bir aktif yönetici (`Yönetici` türü ya da süper kullanıcı) kalmalıdır; bu denetim hem uygulamadaki birim formunda hem yönetim panelinde uygulanır. Kullanıcı kendi hesabını pasife alamaz ve türünü değiştiremez; yönetim panelinde kendi kaydında `Aktif`, `Süper kullanıcı` ve `Tür` alanları salt okunurdur.
+Birimler genel olarak silinmez, pasife alınır. Yalnızca yanlışlıkla açılmış, hiç iz bırakmamış birim Birimler ekranından silinebilir (onay sayfası, yalnızca POST); belge izi (başlattığı/elinde tuttuğu belge, versiyon, hareket) ya da akış kaydı (başlangıç birimi, katılımcı, geçiş ucu, akışı oluşturan) ya da yönetim panelinde işlem kaydı olan birim, kendi hesabınız ve son aktif yönetici silinemez; nedenleri onay sayfasında sayılır. Birimin kendi bildirimleri birimle birlikte silinir; kontrol silme anında birim satırı kilitlenerek yinelenir ve silme loglanır. Django yönetim panelinde silme kapalıdır (silme sayfası ve toplu silme eylemi yoktur). Belgesi olan akış silinemez (pasife alınabilir). Kayıttan sonra en az bir aktif yönetici (`Yönetici` türü ya da süper kullanıcı) kalmalıdır; bu denetim hem uygulamadaki birim formunda hem yönetim panelinde uygulanır. Kullanıcı kendi hesabını pasife alamaz ve türünü değiştiremez; yönetim panelinde kendi kaydında `Aktif`, `Süper kullanıcı` ve `Tür` alanları salt okunurdur.
 
 ## Tasarım notları
 

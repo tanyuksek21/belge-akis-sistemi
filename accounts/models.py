@@ -18,6 +18,49 @@ def deactivation_blocker(unit):
     return None
 
 
+DELETE_ADVICE = "Bu birimi silemezsiniz; bunun yerine pasife alın."
+
+
+def deletion_blockers(unit):
+    """Birimin silinmesini engelleyen izlerin Türkçe açıklamalarını döndürür (boşsa silinebilir).
+
+    Birimin kendi bildirimleri iz sayılmaz; birimle birlikte silinir.
+    """
+    document_reasons = [
+        ("created_documents", "başlattığı belge"),
+        ("held_documents", "elinde tuttuğu belge"),
+        ("document_versions", "belge versiyonu (işlemi yapan olarak)"),
+        ("sent_movements", "belge hareketi (gönderen olarak)"),
+        ("received_movements", "belge hareketi (alan olarak)"),
+        ("performed_movements", "belge hareketi (işlemi yapan olarak)"),
+    ]
+    flow_reasons = [
+        ("started_flows", "akışın başlangıç birimi"),
+        ("flows", "akışın katılımcısı"),
+        ("created_flows", "akışı oluşturan"),
+        ("outgoing_transitions", "akış geçişinde gönderen uç"),
+        ("incoming_transitions", "akış geçişinde alıcı uç"),
+    ]
+    blockers = []
+    documents = [
+        f"{getattr(unit, name).count()} {label}"
+        for name, label in document_reasons
+        if getattr(unit, name).exists()
+    ]
+    if documents:
+        blockers.append("Belge izi var: " + ", ".join(documents) + ".")
+    flows = [
+        f"{getattr(unit, name).count()} {label}"
+        for name, label in flow_reasons
+        if getattr(unit, name).exists()
+    ]
+    if flows:
+        blockers.append("Akışlarda tanımlı: " + ", ".join(flows) + ". Önce akıştan çıkarın.")
+    if unit.logentry_set.exists():
+        blockers.append("Yönetim panelinde işlem kaydı var; silinirse bu kayıtlar da kaybolur.")
+    return blockers
+
+
 class Unit(AbstractUser):
     class Kind(models.TextChoices):
         ADMIN = "ADMIN", "Yönetici"

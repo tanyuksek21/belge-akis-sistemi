@@ -5,7 +5,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from accounts.permissions import admin_required
 from documents.models import Document
 
-from .forms import FlowForm, FlowTransitionsForm
+from .forms import FlowForm, FlowTransitionsForm, UnitGoneError
 from .models import Flow
 
 
@@ -30,9 +30,13 @@ def flow_list(request):
 def flow_create(request):
     form = FlowForm(request.POST or None, creator=request.user)
     if request.method == "POST" and form.is_valid():
-        flow = form.save()
-        messages.success(request, "Akış oluşturuldu. Şimdi geçişleri tanımlayın.")
-        return redirect("flow_transitions", pk=flow.pk)
+        try:
+            flow = form.save()
+        except UnitGoneError as error:
+            messages.error(request, error.message)
+        else:
+            messages.success(request, "Akış oluşturuldu. Şimdi geçişleri tanımlayın.")
+            return redirect("flow_transitions", pk=flow.pk)
     return render(request, "flows/flow_form.html", {"form": form, "flow": None})
 
 
@@ -41,9 +45,13 @@ def flow_update(request, pk):
     flow = get_object_or_404(Flow, pk=pk)
     form = FlowForm(request.POST or None, instance=flow, creator=request.user)
     if request.method == "POST" and form.is_valid():
-        form.save()
-        messages.success(request, "Temel bilgiler kaydedildi.")
-        return redirect("flow_transitions", pk=flow.pk)
+        try:
+            form.save()
+        except UnitGoneError as error:
+            messages.error(request, error.message)
+        else:
+            messages.success(request, "Temel bilgiler kaydedildi.")
+            return redirect("flow_transitions", pk=flow.pk)
     return render(request, "flows/flow_form.html", {"form": form, "flow": flow})
 
 
@@ -52,9 +60,13 @@ def flow_transitions(request, pk):
     flow = get_object_or_404(Flow.objects.select_related("start_unit"), pk=pk)
     form = FlowTransitionsForm(flow, request.POST or None)
     if request.method == "POST" and form.is_valid():
-        form.save()
-        messages.success(request, "Geçişler kaydedildi.")
-        return redirect("flow_transitions", pk=flow.pk)
+        try:
+            form.save()
+        except UnitGoneError as error:
+            messages.error(request, error.message)
+        else:
+            messages.success(request, "Geçişler kaydedildi.")
+            return redirect("flow_transitions", pk=flow.pk)
     summary = flow.transition_map()
     inactive_units = [unit for unit in form.participants if not unit.is_active]
     context = {

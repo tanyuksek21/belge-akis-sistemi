@@ -10,6 +10,22 @@ from .models import UNIT_ORDERING, Flow, FlowTransition, unit_sort_key
 Unit = get_user_model()
 
 
+class UnitGoneError(Exception):
+    """Kayıt sırasında ilgili birimlerden biri silinmiş."""
+
+    message = "Birimlerden biri bu sırada silinmiş; sayfayı yenileyip yeniden deneyin."
+
+
+def lock_units(unit_ids):
+    """Birim satırlarını pk sırasıyla kilitler (kilitlenmeyi önlemek için); biri yoksa UnitGoneError."""
+    wanted = {pk for pk in unit_ids if pk is not None}
+    found = set(
+        Unit.objects.select_for_update(of=("self",)).filter(pk__in=wanted).order_by("pk").values_list("pk", flat=True)
+    )
+    if found != wanted:
+        raise UnitGoneError()
+
+
 def unit_label(unit):
     return f"{unit} ({unit.username})"
 
@@ -62,6 +78,9 @@ class FlowForm(forms.ModelForm):
             with transaction.atomic():
                 if flow.pk:
                     Flow.objects.select_for_update().get(pk=flow.pk)
+                lock_units(
+                    {flow.start_unit_id, *(unit.pk for unit in self.cleaned_data.get("units", []))}
+                )
                 flow.save()
                 self.save_m2m()
                 flow.prune_transitions()
@@ -111,6 +130,7 @@ class FlowTransitionsForm(forms.Form):
                     "pk", "from_unit_id", "to_unit_id"
                 )
             }
+            lock_units({unit_id for pair in desired for unit_id in pair})
             stale = [pk for pair, pk in current.items() if pair not in desired]
             if stale:
                 self.flow.transitions.filter(pk__in=stale).delete()

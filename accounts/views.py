@@ -1,18 +1,22 @@
+import logging
+
 from django.contrib import messages
 from django.contrib.auth.forms import SetPasswordForm
 from django.contrib.auth.views import PasswordChangeView
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import ProtectedError, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 
-from .forms import UnitCreateForm, UnitUpdateForm
-from .models import Unit
+from .forms import NO_ADMIN_LEFT_MESSAGE, UnitCreateForm, UnitUpdateForm, an_active_admin_remains
+from .models import DELETE_ADVICE, Unit, deletion_blockers
 from .permissions import admin_required
 from .security import register_password_failure, reset_password_failures
 
 UNITS_PER_PAGE = 25
+logger = logging.getLogger(__name__)
 
 
 def ensure_can_manage(editor, unit):
@@ -66,6 +70,58 @@ def unit_update(request, pk):
         messages.success(request, f"“{unit}” birimi güncellendi.")
         return redirect("unit_list")
     return render(request, "accounts/unit_form.html", {"form": form, "unit": unit})
+
+
+@admin_required
+def unit_delete(request, pk):
+    unit = get_object_or_404(Unit, pk=pk)
+    ensure_can_manage(request.user, unit)
+    if request.method == "POST":
+        blockers = _delete_locked(request, pk)
+        if blockers is None:
+            return redirect("unit_list")
+    else:
+        blockers = _delete_blockers(request, unit)
+    return render(
+        request,
+        "accounts/unit_confirm_delete.html",
+        {"unit": unit, "blockers": blockers, "advice": DELETE_ADVICE},
+    )
+
+
+def _delete_blockers(request, unit):
+    if unit.pk == request.user.pk:
+        return ["Kendi hesabınızı silemezsiniz."]
+    blockers = deletion_blockers(unit)
+    if not blockers and not an_active_admin_remains(unit.pk, False, False):
+        blockers = [NO_ADMIN_LEFT_MESSAGE]
+    return blockers
+
+
+def _delete_locked(request, pk):
+    """Kilit altında yeniden denetleyip siler; silinemiyorsa nedenleri, silindiyse None döndürür."""
+    try:
+        with transaction.atomic():
+            rows = list(
+                Unit.objects.select_for_update()
+                .filter(Q(pk=pk) | Q(kind=Unit.Kind.ADMIN) | Q(is_superuser=True))
+                .order_by("pk")
+            )
+            locked = next((row for row in rows if row.pk == pk), None)
+            if locked is None:
+                messages.error(request, "Birim bulunamadı; zaten silinmiş olabilir.")
+                return None
+            ensure_can_manage(request.user, locked)
+            blockers = _delete_blockers(request, locked)
+            if blockers:
+                return blockers
+            username, label = locked.username, str(locked)
+            locked.delete()
+    except ProtectedError:
+        return ["Birime bağlı kayıtlar var."]
+    logger.info("Birim silindi: %s (silen yönetici: %s)", username, request.user.username)
+    messages.success(request, f"“{label}” birimi silindi.")
+    return None
 
 
 @admin_required

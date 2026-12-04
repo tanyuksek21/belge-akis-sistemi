@@ -40,6 +40,7 @@
             {% else %}
             <a href="{% url 'unit_set_password' unit.pk %}">Şifre belirle</a>
             {% endif %}
+            {% if unit.pk != request.user.pk %}<a class="link-danger" href="{% url 'unit_delete' unit.pk %}">Sil</a>{% endif %}
             {% endif %}
           </td>
         </tr>

@@ -1,3 +1,5 @@
+from unittest import mock
+
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -428,3 +430,218 @@ class UnitAdminGuardTests(TestCase):
         fields = other.context["adminform"].form.fields
         for name in ("is_active", "is_superuser", "kind"):
             self.assertIn(name, fields)
+
+
+class UnitDeleteTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = Unit.objects.create_user("yon", password="x-Gizli-123", display_name="Yönetici", kind=Unit.Kind.ADMIN)
+        cls.target = Unit.objects.create_user("yanlis", password="x-Gizli-123", display_name="Yanlış Açılan")
+        cls.other = Unit.objects.create_user("diger", password="x-Gizli-123", display_name="Diğer")
+
+    def url(self, unit=None):
+        return reverse("unit_delete", args=[(unit or self.target).pk])
+
+    def delete(self, unit=None):
+        self.client.force_login(self.admin)
+        return self.client.post(self.url(unit))
+
+    def assertRefused(self, response, text=None, unit=None):
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(Unit.objects.filter(pk=(unit or self.target).pk).exists())
+        self.assertContains(response, "pasife alın")
+        if text:
+            self.assertContains(response, text)
+
+    def make_flow(self, **extra):
+        from flows.models import Flow
+
+        flow = Flow.objects.create(name="Akış", start_unit=extra.pop("start", self.other), **extra)
+        flow.units.add(self.other)
+        return flow
+
+    def make_document(self, **extra):
+        from documents.models import Document
+
+        values = {"flow": self.make_flow(), "reference": "123", "created_by": self.other, "current_unit": self.other}
+        values.update(extra)
+        return Document.objects.create(**values)
+
+    def make_version(self, document, by):
+        from documents.models import DocumentVersion
+
+        return DocumentVersion.objects.create(
+            document=document, number=0, file="x.pdf", original_filename="x.pdf", size=1, sha256="0" * 64,
+            created_by=by, action=DocumentVersion.Action.UPLOAD,
+        )
+
+    def test_clean_unit_is_deleted(self):
+        response = self.delete()
+        self.assertRedirects(response, reverse("unit_list"))
+        self.assertFalse(Unit.objects.filter(pk=self.target.pk).exists())
+        self.assertFalse(self.client.login(username="yanlis", password="x-Gizli-123"))
+
+    def test_get_shows_confirmation_and_does_not_delete(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(self.url())
+        self.assertContains(response, "Bu işlem geri alınamaz")
+        self.assertContains(response, "yanlis")
+        self.assertContains(response, "Birimi sil</button>")
+        self.assertTrue(Unit.objects.filter(pk=self.target.pk).exists())
+
+    def test_get_of_blocked_unit_has_no_delete_button(self):
+        self.make_document(created_by=self.target)
+        self.client.force_login(self.admin)
+        response = self.client.get(self.url())
+        self.assertContains(response, "pasife alın")
+        self.assertNotContains(response, "Birimi sil</button>")
+
+    def test_csrf_enforced(self):
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.admin)
+        self.assertEqual(client.post(self.url()).status_code, 403)
+        self.assertTrue(Unit.objects.filter(pk=self.target.pk).exists())
+
+    def test_anonymous_and_non_admin(self):
+        self.assertRedirects(self.client.post(self.url()), f"{reverse('login')}?next={self.url()}")
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(self.url()).status_code, 403)
+        self.assertEqual(self.client.post(self.url()).status_code, 403)
+        self.assertTrue(Unit.objects.filter(pk=self.target.pk).exists())
+
+    def test_cannot_delete_self(self):
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(self.url(self.admin)), "Kendi hesabınızı silemezsiniz")
+        response = self.client.post(self.url(self.admin))
+        self.assertContains(response, "Kendi hesabınızı silemezsiniz")
+        self.assertTrue(Unit.objects.filter(pk=self.admin.pk).exists())
+
+    def test_last_active_admin_guard_blocks_deletion(self):
+        # İstek yapan yönetici kendisi kaldığı için normalde ulaşılamaz; yardımcıyı yanıltarak denetim doğrulanır.
+        with mock.patch("accounts.views.an_active_admin_remains", return_value=False):
+            response = self.delete()
+        self.assertRefused(response, "aktif yönetici kalmayacağı")
+
+    def test_only_active_admin_protected_via_guard(self):
+        from .forms import an_active_admin_remains
+
+        self.assertFalse(an_active_admin_remains(self.admin.pk, False, False))
+        Unit.objects.create_user("yon4", password="x", kind=Unit.Kind.ADMIN)
+        self.assertTrue(an_active_admin_remains(self.admin.pk, False, False))
+
+    def test_blocked_by_created_document(self):
+        self.make_document(created_by=self.target)
+        self.assertRefused(self.delete(), "başlattığı belge")
+
+    def test_blocked_by_held_document(self):
+        self.make_document(current_unit=self.target)
+        self.assertRefused(self.delete(), "elinde tuttuğu belge")
+
+    def test_blocked_by_completed_document_too(self):
+        from documents.models import Document
+
+        self.make_document(created_by=self.target, status=Document.Status.COMPLETED)
+        self.assertRefused(self.delete(), "başlattığı belge")
+
+    def test_blocked_by_version_author(self):
+        self.make_version(self.make_document(), self.target)
+        self.assertRefused(self.delete(), "belge versiyonu")
+
+    def _movement(self, **units):
+        from documents.models import Movement
+
+        document = self.make_document()
+        version = self.make_version(document, self.other)
+        values = {"document": document, "from_unit": self.other, "to_unit": self.other, "version": version,
+                  "kind": Movement.Kind.FORWARD}
+        values.update(units)
+        return Movement.objects.create(**values)
+
+    def test_blocked_by_movement_sender(self):
+        self._movement(from_unit=self.target)
+        self.assertRefused(self.delete(), "gönderen olarak")
+
+    def test_blocked_by_movement_receiver(self):
+        self._movement(to_unit=self.target)
+        self.assertRefused(self.delete(), "alan olarak")
+
+    def test_blocked_by_movement_actor(self):
+        self._movement(actor=self.target)
+        self.assertRefused(self.delete(), "işlemi yapan olarak")
+
+    def test_blocked_by_flow_start_unit(self):
+        self.make_flow(start=self.target)
+        self.assertRefused(self.delete(), "Önce akıştan çıkarın")
+
+    def test_blocked_by_flow_participant(self):
+        self.make_flow().units.add(self.target)
+        self.assertRefused(self.delete(), "akışın katılımcısı")
+
+    def test_blocked_by_transition_ends(self):
+        from flows.models import FlowTransition
+
+        flow = self.make_flow()
+        flow.units.add(self.target)
+        FlowTransition.objects.create(flow=flow, from_unit=self.other, to_unit=self.target)
+        self.assertRefused(self.delete(), "alıcı uç")
+        FlowTransition.objects.all().delete()
+        FlowTransition.objects.create(flow=flow, from_unit=self.target, to_unit=self.other)
+        self.assertRefused(self.delete(), "gönderen uç")
+
+    def test_blocked_by_flow_creator(self):
+        self.make_flow(created_by=self.target)
+        self.assertRefused(self.delete(), "akışı oluşturan")
+
+    def test_unit_with_notifications_is_deleted(self):
+        from documents.models import Notification
+
+        Notification.objects.create(recipient=self.target, document=self.make_document(), message="m")
+        self.assertRedirects(self.delete(), reverse("unit_list"))
+        self.assertFalse(Unit.objects.filter(pk=self.target.pk).exists())
+        self.assertFalse(Notification.objects.exists())
+
+    def test_protected_error_is_handled(self):
+        from django.db.models import ProtectedError
+
+        with mock.patch.object(Unit, "delete", side_effect=ProtectedError("x", [])):
+            response = self.delete()
+        self.assertRefused(response)
+
+    def test_list_and_edit_pages_link_to_delete(self):
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(reverse("unit_list")), self.url())
+        self.assertContains(self.client.get(reverse("unit_update", args=[self.target.pk])), self.url())
+        self.assertNotContains(self.client.get(reverse("unit_list")), self.url(self.admin))
+
+    def test_non_superuser_cannot_delete_superuser(self):
+        root = Unit.objects.create_superuser("root", password="x")
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(self.url(root)).status_code, 403)
+        self.assertTrue(Unit.objects.filter(pk=root.pk).exists())
+
+    def test_blocked_by_admin_log_entry(self):
+        from django.contrib.admin.models import CHANGE, LogEntry
+        from django.contrib.contenttypes.models import ContentType
+
+        LogEntry.objects.create(
+            user=self.target, content_type=ContentType.objects.get_for_model(Unit),
+            object_id=str(self.other.pk), object_repr="x", action_flag=CHANGE,
+        )
+        self.assertRefused(self.delete(), "Yönetim panelinde işlem kaydı var")
+
+    def test_permission_is_rechecked_on_locked_row(self):
+        from . import views
+
+        real = Unit.objects.select_for_update
+
+        def promote_then_lock(*args, **kwargs):
+            Unit.objects.filter(pk=self.target.pk).update(is_superuser=True)
+            return real(*args, **kwargs)
+
+        self.client.force_login(self.admin)
+        with mock.patch.object(views, "ensure_can_manage", wraps=views.ensure_can_manage) as guard:
+            with mock.patch.object(Unit.objects, "select_for_update", side_effect=promote_then_lock):
+                response = self.client.post(self.url())
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(guard.call_count, 2)
+        self.assertTrue(Unit.objects.filter(pk=self.target.pk).exists())

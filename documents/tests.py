@@ -1102,6 +1102,27 @@ class ReassignTests(DocumentTestCase):
         document.refresh_from_db()
         self.assertEqual(document.current_unit, self.dan)
 
+    def test_reassign_with_deleted_actor_gives_message_not_integrity_error(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        Unit.objects.filter(pk=self.admin.pk).delete()
+        with self.assertRaisesMessage(services.DocumentError, "Yönetici hesabı bulunamadı"):
+            services.reassign_document(document, self.admin, self.bol, "x")
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.sek)
+        self.assertFalse(Movement.objects.filter(kind="REASSIGN").exists())
+
+    def test_reassign_to_deleted_target_gives_message(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        target = self.bol
+        with mock.patch.object(services, "reassign_targets") as targets:
+            targets.return_value.filter.return_value.first.return_value = target
+            Unit.objects.filter(pk=target.pk).delete()
+            with self.assertRaisesMessage(services.DocumentError, "Belge seçilen birime aktarılamaz"):
+                services.reassign_document(document, self.admin, target, "x")
+        self.assertFalse(Movement.objects.filter(kind="REASSIGN").exists())
+
     def test_anonymous_redirected(self):
         document = self.new_document()
         response = self.client.post(reverse("document_reassign", args=[document.pk]))
