@@ -158,13 +158,16 @@ LOGGING = {
     "handlers": {
         "console": {"class": "logging.StreamHandler", "formatter": "plain"},
     },
+    "loggers": {"django": {"handlers": []}},
     "root": {"handlers": ["console"], "level": "WARNING"},
 }
 if "test" in sys.argv:
-    LOGGING["loggers"] = {
-        "django.request": {"level": "ERROR"},
-        "django.security": {"level": "ERROR"},
-    }
+    LOGGING["loggers"].update(
+        {
+            "django.request": {"level": "ERROR"},
+            "django.security": {"level": "ERROR"},
+        }
+    )
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

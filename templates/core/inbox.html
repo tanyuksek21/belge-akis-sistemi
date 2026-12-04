@@ -15,7 +15,7 @@
           <td><a href="{% url 'document_detail' document.pk %}">{{ document.reference }}</a></td>
           <td>{{ document.flow.name }}</td>
           <td>{{ document.latest_label }}</td>
-          <td>{% if document.received_from %}{{ document.received_from }}{% else %}<span class="muted">Siz başlattınız</span>{% endif %}</td>
+          <td>{% if document.received_from %}{{ document.received_from }}{% if document.arrival_kind == "RETURN" %} <span class="badge">iade</span>{% elif document.arrival_kind == "REASSIGN" %} <span class="badge">yönetici aktarımı{% if document.arrival_actor %}: {{ document.arrival_actor }}{% endif %}</span>{% endif %}{% else %}<span class="muted">Siz başlattınız</span>{% endif %}</td>
           <td>{{ document.received_at|date:"d.m.Y H:i" }}</td>
         </tr>
         {% endfor %}

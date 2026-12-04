@@ -74,3 +74,38 @@ class ConfigurationTests(TestCase):
 
     def test_data_upload_limit_is_not_tied_to_file_limit(self):
         self.assertEqual(settings.DATA_UPLOAD_MAX_MEMORY_SIZE, 2_621_440)
+
+
+class LoggingTests(TestCase):
+    SCRIPT = """
+import django
+django.setup()
+from django.conf import settings
+from django.test import Client
+from django.urls import path
+
+def boom(request):
+    raise RuntimeError("kaput")
+
+urlpatterns = [path("boom/", boom)]
+settings.ROOT_URLCONF = __name__
+Client(raise_request_exception=False).get("/boom/")
+"""
+
+    def error_lines(self, debug):
+        env = {k: v for k, v in os.environ.items() if k not in {"DEBUG", "SECRET_KEY", "ALLOWED_HOSTS"}}
+        env.update(
+            DEBUG=debug,
+            SECRET_KEY="k" * 60,
+            ALLOWED_HOSTS="testserver",
+            DJANGO_SETTINGS_MODULE="config.settings",
+            PYTHONPATH=str(settings.BASE_DIR),
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", self.SCRIPT], env=env, capture_output=True, text=True, cwd=settings.BASE_DIR
+        )
+        return result.stderr.count("Internal Server Error: /boom/")
+
+    def test_errors_reach_stderr_exactly_once(self):
+        self.assertEqual(self.error_lines("0"), 1)
+        self.assertEqual(self.error_lines("1"), 1)

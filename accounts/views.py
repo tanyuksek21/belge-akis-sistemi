@@ -10,6 +10,7 @@ from django.urls import reverse_lazy
 from .forms import UnitCreateForm, UnitUpdateForm
 from .models import Unit
 from .permissions import admin_required
+from .security import register_password_failure, reset_password_failures
 
 UNITS_PER_PAGE = 25
 
@@ -87,5 +88,13 @@ class UnitPasswordChangeView(PasswordChangeView):
 
     def form_valid(self, form):
         response = super().form_valid(form)
+        reset_password_failures(self.request.user)
         messages.success(self.request, "Şifreniz değiştirildi.")
         return response
+
+    def form_invalid(self, form):
+        if form.has_error("old_password", code="password_incorrect"):
+            response = register_password_failure(self.request, "eski şifre")
+            if response:
+                return response
+        return super().form_invalid(form)

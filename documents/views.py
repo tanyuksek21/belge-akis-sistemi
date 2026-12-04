@@ -1,8 +1,6 @@
 import logging
 
-from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
@@ -13,6 +11,7 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_POST
 
 from accounts.permissions import admin_required
+from accounts.security import register_password_failure, reset_password_failures
 from flows.models import Flow
 
 from . import services
@@ -30,7 +29,6 @@ from .storage import download_name
 logger = logging.getLogger(__name__)
 
 DOCUMENTS_PER_PAGE = 25
-SIGN_FAILURES_KEY = "sign_failures"
 MAX_ID_DIGITS = 18
 
 
@@ -198,22 +196,13 @@ def document_sign(request, pk):
             form.cleaned_data["note"],
         )
     except services.WrongPassword as error:
-        failures = request.session.get(SIGN_FAILURES_KEY, 0) + 1
-        if failures >= settings.SIGN_MAX_FAILURES:
-            logout(request)
-            messages.error(
-                request,
-                "Art arda çok sayıda yanlış imza şifresi girildiği için oturumunuz kapatıldı. "
-                "Devam etmek için yeniden giriş yapın.",
-            )
-            return redirect("login")
-        request.session[SIGN_FAILURES_KEY] = failures
-        remaining = settings.SIGN_MAX_FAILURES - failures
-        messages.error(request, f"{error} Kalan deneme hakkı: {remaining}.")
+        response = register_password_failure(request, "imza şifresi")
+        if response:
+            return response
     except services.DocumentError as error:
         messages.error(request, str(error))
     else:
-        request.session.pop(SIGN_FAILURES_KEY, None)
+        reset_password_failures(request.user)
         messages.success(request, f"Belge imzalandı ({version.label}).")
     return redirect("document_detail", pk=pk)
 

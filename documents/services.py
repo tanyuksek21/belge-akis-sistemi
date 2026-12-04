@@ -9,6 +9,7 @@ from django.utils import timezone
 from django.utils.text import Truncator
 from django.views.decorators.debug import sensitive_variables
 
+from accounts.models import Unit
 from flows.models import UNIT_ORDERING, Flow
 
 from .models import (
@@ -82,6 +83,17 @@ def _lock(document):
         )
     except Document.DoesNotExist as error:
         raise DocumentError("Belge bulunamadı.") from error
+
+
+def _lock_active_unit(pk, message):
+    """Hedef birimi kilitler ve kilit altında aktif olduğunu doğrular (kilit sırası: önce belge, sonra birim)."""
+    try:
+        unit = Unit.objects.select_for_update(of=("self",)).get(pk=pk)
+    except Unit.DoesNotExist as error:
+        raise DocumentError(message) from error
+    if not unit.is_active:
+        raise DocumentError(message)
+    return unit
 
 
 def _require_holder(document, unit):
@@ -207,6 +219,7 @@ def forward_document(document, unit, target, note=""):
         target = forward_targets(document, unit).filter(pk=getattr(target, "pk", target)).first()
         if target is None:
             raise DocumentError("Bu belge seçilen birime gönderilemez.")
+        target = _lock_active_unit(target.pk, "Bu belge seçilen birime gönderilemez.")
         version = latest_version(document)
         Movement.objects.create(
             document=document,
@@ -246,8 +259,7 @@ def return_document(document, unit, note):
         target = return_target(document, unit)
         if target is None:
             raise DocumentError("Bu belge size başka bir birimden gönderilmediği için iade edilemez.")
-        if not target.is_active:
-            raise DocumentError("İade edilecek birim pasif durumda; belge iade edilemedi.")
+        target = _lock_active_unit(target.pk, "İade edilecek birim pasif durumda; belge iade edilemedi.")
         Movement.objects.create(
             document=document,
             from_unit_id=unit.pk,
@@ -289,6 +301,7 @@ def reassign_document(document, admin, to_unit, note):
         target = reassign_targets(document).filter(pk=getattr(to_unit, "pk", to_unit)).first()
         if target is None:
             raise DocumentError("Belge seçilen birime aktarılamaz.")
+        target = _lock_active_unit(target.pk, "Belge seçilen birime aktarılamaz.")
         previous = document.current_unit
         Movement.objects.create(
             document=document,

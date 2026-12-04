@@ -1,5 +1,5 @@
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from .forms import UnitUpdateForm
@@ -316,3 +316,115 @@ class AuthFlowTests(TestCase):
         response = self.client.post(reverse("logout"))
         self.assertRedirects(response, reverse("login"))
         self.assertNotIn("_auth_user_id", self.client.session)
+
+
+class PasswordFailureCounterTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.unit = Unit.objects.create_user("birim", password="dogru-Sifre-1", display_name="Birim")
+
+    def wrong_change(self, client):
+        return client.post(
+            reverse("password_change"),
+            {"old_password": "yanlis", "new_password1": "Yeni-Sifre-456", "new_password2": "Yeni-Sifre-456"},
+        )
+
+    def failures(self):
+        return Unit.objects.get(pk=self.unit.pk).password_failures
+
+    @override_settings(SIGN_MAX_FAILURES=3)
+    def test_password_change_limit_counts_across_sessions(self):
+        clients = [Client() for _ in range(3)]
+        for client in clients:
+            client.force_login(self.unit)
+        self.wrong_change(clients[0])
+        self.wrong_change(clients[1])
+        self.assertEqual(self.failures(), 2)
+        response = self.wrong_change(clients[2])
+        self.assertRedirects(response, reverse("login"), fetch_redirect_response=False)
+        self.assertNotIn("_auth_user_id", clients[2].session)
+        self.assertEqual(self.failures(), 0)
+        self.assertContains(clients[2].get(reverse("login")), "yanlış eski şifre")
+
+    def test_password_change_shows_remaining_attempts(self):
+        self.client.force_login(self.unit)
+        response = self.wrong_change(self.client)
+        self.assertContains(response, "Kalan deneme hakkı: 4")
+
+    def test_missing_old_password_is_not_counted(self):
+        self.client.force_login(self.unit)
+        self.client.post(reverse("password_change"), {"new_password1": "a", "new_password2": "a"})
+        self.assertEqual(self.failures(), 0)
+
+    def test_successful_login_resets_counter(self):
+        Unit.objects.filter(pk=self.unit.pk).update(password_failures=3)
+        self.client.post(reverse("login"), {"username": "birim", "password": "dogru-Sifre-1"})
+        self.assertEqual(self.failures(), 0)
+
+    def test_successful_password_change_resets_counter(self):
+        self.client.force_login(self.unit)
+        self.wrong_change(self.client)
+        self.client.post(
+            reverse("password_change"),
+            {"old_password": "dogru-Sifre-1", "new_password1": "Yeni-Sifre-456", "new_password2": "Yeni-Sifre-456"},
+        )
+        self.assertEqual(self.failures(), 0)
+
+
+class UnitAdminGuardTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.root = Unit.objects.create_superuser("root", password="x-Gizli-123")
+        cls.plain = Unit.objects.create_user("birim", password="x-Gizli-123", display_name="Birim")
+
+    def admin_form(self, unit, **data):
+        from django.contrib import admin
+
+        base = {"username": unit.username, "date_joined": "2024-01-01 00:00:00", "kind": unit.kind}
+        base.update(data)
+        return admin.site._registry[Unit].form(base, instance=Unit.objects.get(pk=unit.pk))
+
+    def test_delete_is_disabled(self):
+        self.client.force_login(self.root)
+        url = reverse("admin:accounts_unit_delete", args=[self.plain.pk])
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(url, {"post": "yes"}).status_code, 403)
+        self.assertTrue(Unit.objects.filter(pk=self.plain.pk).exists())
+        changelist = self.client.get(reverse("admin:accounts_unit_changelist"))
+        self.assertNotContains(changelist, "delete_selected")
+        response = self.client.post(
+            reverse("admin:accounts_unit_changelist"),
+            {"action": "delete_selected", "_selected_action": [self.plain.pk], "post": "yes"},
+        )
+        self.assertTrue(Unit.objects.filter(pk=self.plain.pk).exists())
+        self.assertNotEqual(response.status_code, 500)
+
+    def test_last_active_admin_cannot_be_deactivated_or_demoted(self):
+        for data in (
+            {"is_superuser": "on", "is_active": ""},
+            {"is_superuser": "", "is_active": "on"},
+            {"is_superuser": "", "is_active": ""},
+        ):
+            form = self.admin_form(self.root, **{k: v for k, v in data.items() if v})
+            self.assertFalse(form.is_valid(), data)
+            self.assertIn("aktif yönetici kalmayacağı", " ".join(form.non_field_errors()))
+
+    def test_admin_change_allowed_when_another_admin_remains(self):
+        Unit.objects.create_user("yon", password="x", kind=Unit.Kind.ADMIN)
+        form = self.admin_form(self.root, is_active="on")
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_non_admin_edit_is_unaffected(self):
+        form = self.admin_form(self.plain, is_active="on")
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_own_record_guarded_fields_are_read_only(self):
+        self.client.force_login(self.root)
+        own = self.client.get(reverse("admin:accounts_unit_change", args=[self.root.pk]))
+        fields = own.context["adminform"].form.fields
+        for name in ("is_active", "is_superuser", "kind"):
+            self.assertNotIn(name, fields)
+        other = self.client.get(reverse("admin:accounts_unit_change", args=[self.plain.pk]))
+        fields = other.context["adminform"].form.fields
+        for name in ("is_active", "is_superuser", "kind"):
+            self.assertIn(name, fields)

@@ -12,9 +12,10 @@ from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import IntegrityError
+from django.db import IntegrityError, connection
 from django.http import HttpResponse
-from django.test import RequestFactory, TestCase, override_settings
+from django.test import Client, RequestFactory, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.log import AdminEmailHandler
 
@@ -1005,6 +1006,20 @@ class SignAttemptLimitTests(DocumentTestCase):
             self.sign(document, "yanlis")
             self.assertRedirects(self.sign(document, "yanlis"), reverse("login"))
 
+    @override_settings(SIGN_MAX_FAILURES=3)
+    def test_counter_is_per_unit_not_per_session(self):
+        document = self.new_document()
+        clients = [Client() for _ in range(3)]
+        for client in clients:
+            client.force_login(self.oi)
+        url = reverse("document_sign", args=[document.pk])
+        for client in clients[:2]:
+            client.post(url, {"password": "yanlis"})
+        self.assertEqual(Unit.objects.get(pk=self.oi.pk).password_failures, 2)
+        self.assertRedirects(clients[2].post(url, {"password": "yanlis"}), reverse("login"))
+        self.assertEqual(Unit.objects.get(pk=self.oi.pk).password_failures, 0)
+        self.assertEqual(document.versions.count(), 1)
+
     def test_remaining_attempts_are_shown(self):
         document = self.new_document()
         self.login(self.oi)
@@ -1144,6 +1159,111 @@ class DeactivationGuardTests(DocumentTestCase):
         free = admin_form({"username": "bolum"}, instance=Unit.objects.get(pk=self.bol.pk))
         free.is_valid()
         self.assertNotIn("is_active", free.errors)
+
+
+class InboxArrivalKindTests(DocumentTestCase):
+    def inbox_queries(self):
+        self.client.force_login(self.sek)
+        with CaptureQueriesContext(connection) as queries:
+            self.client.get(reverse("inbox"))
+        return len(queries)
+
+    def test_arrival_kind_labels(self):
+        forwarded = self.new_document(reference="F1")
+        self.forward(forwarded, self.oi, self.sek)
+        returned = self.new_document(reference="R1")
+        self.forward(returned, self.oi, self.sek)
+        self.forward(returned, self.sek, self.dan)
+        services.return_document(returned, self.dan, "eksik")
+        reassigned = self.new_document(reference="A1")
+        self.forward(reassigned, self.oi, self.sek)
+        self.forward(reassigned, self.sek, self.dan)
+        services.reassign_document(reassigned, self.admin, self.sek, "devir")
+        self.client.force_login(self.sek)
+        response = self.client.get(reverse("inbox"))
+        html = response.content.decode()
+        row = lambda ref: html.split(f">{ref}</a>")[1].split("</tr>")[0]
+        self.assertNotIn("badge", row("F1"))
+        self.assertIn("iade", row("R1"))
+        self.assertIn("yönetici aktarımı: Yönetici", row("A1"))
+        self.assertIn("Danışman", row("A1"))
+
+    def test_query_count_does_not_grow_with_documents(self):
+        first = self.new_document(reference="D0")
+        self.forward(first, self.oi, self.sek)
+        one = self.inbox_queries()
+        for i in range(1, 4):
+            document = self.new_document(reference=f"D{i}")
+            self.forward(document, self.oi, self.sek)
+            self.forward(document, self.sek, self.dan)
+            services.reassign_document(document, self.admin, self.sek, "devir")
+        self.assertEqual(one, self.inbox_queries())
+
+
+class DeactivationByCreatorTests(DocumentTestCase):
+    def test_creator_with_circulating_document_cannot_be_deactivated(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        form = UnitUpdateForm(
+            {"display_name": "Öğrenci İşleri", "kind": "UNIT"},
+            instance=Unit.objects.get(pk=self.oi.pk),
+            editor=self.admin,
+        )
+        self.assertFalse(form.is_valid())
+        message = form.errors["is_active"][0]
+        self.assertIn("bekleyen 0 belge", message)
+        self.assertIn("başlattığı ve dolaşımda olan 1 belge", message)
+        services.reassign_document(document, self.admin, self.oi, "geri")
+        services.complete_document(document, self.oi)
+        form = UnitUpdateForm(
+            {"display_name": "Öğrenci İşleri", "kind": "UNIT"},
+            instance=Unit.objects.get(pk=self.oi.pk),
+            editor=self.admin,
+        )
+        self.assertTrue(form.is_valid())
+
+
+class DeactivationRaceTests(DocumentTestCase):
+    def test_save_rechecks_after_a_forward_slips_in(self):
+        form = UnitUpdateForm(
+            {"display_name": "Sekreter", "kind": "UNIT"},
+            instance=Unit.objects.get(pk=self.sek.pk),
+            editor=self.admin,
+        )
+        self.assertTrue(form.is_valid())
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        self.assertFalse(form.save_keeping_an_admin())
+        self.assertIn("Bu birimde bekleyen 1 belge var", form.errors["is_active"][0])
+        self.assertTrue(Unit.objects.get(pk=self.sek.pk).is_active)
+
+    def test_admin_form_rechecks_under_lock(self):
+        admin_form = admin.site._registry[Unit].form
+        form = admin_form(
+            {"username": "sekreter", "date_joined": "2024-01-01 00:00:00", "kind": "UNIT"},
+            instance=Unit.objects.get(pk=self.sek.pk),
+        )
+        with mock.patch("accounts.forms.deactivation_blocker", side_effect=[None, "engel"]):
+            form.is_valid()
+        self.assertIn("engel", " ".join(form.non_field_errors()))
+
+    def test_targets_are_checked_for_activity_under_lock(self):
+        document = self.new_document()
+        stale = Unit.objects.filter(pk=self.sek.pk)
+        Unit.objects.filter(pk=self.sek.pk).update(is_active=False)
+        with mock.patch.object(services, "forward_targets", return_value=stale):
+            with self.assertRaises(services.DocumentError):
+                self.forward(document, self.oi, self.sek)
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.oi)
+        Unit.objects.filter(pk=self.sek.pk).update(is_active=True)
+        self.forward(document, self.oi, self.sek)
+        Unit.objects.filter(pk=self.bol.pk).update(is_active=False)
+        with mock.patch.object(services, "reassign_targets", return_value=Unit.objects.filter(pk=self.bol.pk)):
+            with self.assertRaises(services.DocumentError):
+                services.reassign_document(document, self.admin, self.bol, "not")
+        document.refresh_from_db()
+        self.assertEqual(document.current_unit, self.sek)
 
 
 class CompleteByCreatorTests(DocumentTestCase):

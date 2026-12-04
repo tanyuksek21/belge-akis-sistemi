@@ -19,13 +19,15 @@ def inbox(request):
     if documents:
         arrivals = (
             Movement.objects.filter(document__in=documents, to_unit=unit)
-            .select_related("from_unit")
+            .select_related("from_unit", "actor")
             .order_by("id")
         )
         received = {movement.document_id: movement for movement in arrivals}
     for document in documents:
         arrival = received.get(document.pk)
         document.received_from = arrival.from_unit if arrival else None
+        document.arrival_kind = arrival.kind if arrival else None
+        document.arrival_actor = arrival.actor if arrival else None
         document.received_at = arrival.created_at if arrival else document.created_at
     notifications = list(
         Notification.objects.filter(recipient=unit, is_read=False).select_related("document")[

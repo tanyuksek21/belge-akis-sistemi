@@ -6,13 +6,14 @@ from django.db import models
 def deactivation_blocker(unit):
     """Birim pasife alınamıyorsa nedenini (Türkçe metin), alınabiliyorsa None döndürür."""
     document_model = apps.get_model("documents", "Document")
-    count = document_model.objects.filter(
-        current_unit=unit, status=document_model.Status.ACTIVE
-    ).count()
-    if count:
+    active = document_model.objects.filter(status=document_model.Status.ACTIVE)
+    held = active.filter(current_unit=unit).count()
+    started = active.filter(created_by=unit).count()
+    if held or started:
         return (
-            f"Bu birimde bekleyen {count} belge var; "
-            "önce belgeleri gönderin ya da aktarın."
+            f"Bu birimde bekleyen {held} belge var; birimin başlattığı ve dolaşımda olan "
+            f"{started} belge var. Pasife almadan önce belgeleri gönderin ya da aktarın, "
+            "başlattığı belgeler tamamlanana kadar da bekleyin."
         )
     return None
 
@@ -25,6 +26,7 @@ class Unit(AbstractUser):
 
     display_name = models.CharField("Görünen ad", max_length=150, blank=True)
     kind = models.CharField("Tür", max_length=10, choices=Kind.choices, default=Kind.UNIT)
+    password_failures = models.PositiveSmallIntegerField("Art arda yanlış şifre", default=0, editable=False)
 
     class Meta:
         verbose_name = "Birim"
