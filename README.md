@@ -99,6 +99,23 @@ DEBUG=1 python manage.py test
 
 ## Docker ile çalıştırma
 
+Bu yol Ubuntu 26.04 LTS üzerinde Docker 29.1 ve Docker Compose 2.40 ile denenmiştir. Docker kurulu değilse (Ubuntu/Debian):
+
+```sh
+sudo apt-get update
+sudo apt-get install -y docker.io docker-compose-v2 docker-buildx git
+sudo usermod -aG docker $USER   # ardından oturumu kapatıp açın
+```
+
+Depoyu alın:
+
+```sh
+git clone https://github.com/tanyuksek21/belge-akis-sistemi.git
+cd belge-akis-sistemi
+```
+
+Kurulum:
+
 ```sh
 cp .env.example .env
 # .env içindeki SECRET_KEY, POSTGRES_PASSWORD ve ALLOWED_HOSTS değerlerini düzenleyin
@@ -109,11 +126,26 @@ docker compose exec web python manage.py createsuperuser
 `SECRET_KEY` rastgele ve en az 50 karakter olmalıdır; `.env.example` içindeki yer tutucu değer ya da kısa anahtarlar `DEBUG` kapalıyken reddedilir. Anahtar üretmek için:
 
 ```sh
-python -c "import secrets; print(secrets.token_urlsafe(50))"
+python3 -c "import secrets; print(secrets.token_urlsafe(50))"
 ```
+
+`createsuperuser` yerine örnek birimleri ve akışları yüklemek için (şifreler verilmezse rastgele üretilip bir kez ekrana yazılır):
+
+```sh
+docker compose exec web python manage.py seed_demo
+```
+
+Testleri kapsayıcı içinde PostgreSQL üzerinde çalıştırmak için:
+
+```sh
+docker compose exec web python manage.py test
+```
+
+Durdurmak için `docker compose down` (veriler volume'larda kalır; `-v` eklenirse veritabanı ve yüklenen dosyalar silinir).
 
 Notlar:
 
+- Kapsayıcılar başladıktan sonra uygulamanın hazır olması birkaç saniye sürebilir; hemen bağlanamıyorsanız kısa süre bekleyip yeniden deneyin.
 - Site açılmıyorsa `docker compose ps` ve `docker compose logs web` ile bakın. `.env` içindeki `SECRET_KEY` yer tutucu bırakılırsa web kapsayıcısı sürekli yeniden başlar ve nedeni logda yazar.
 - `ALLOWED_HOSTS` değerine sunucunun IP adresini ve/veya alan adını ekleyin (ör. `ALLOWED_HOSTS=localhost,127.0.0.1,10.0.0.5,belge.ornek.edu`); listede olmayan adresten gelen her istek 400 döner. Alan adıyla `https` kullanıyorsanız `CSRF_TRUSTED_ORIGINS` değerini de ekleyin.
 - `POSTGRES_PASSWORD` yalnızca veritabanı ilk oluşturulurken uygulanır. Sonradan `.env` içinde değiştirmek var olan veritabanının şifresini değiştirmez; bağlantı hatası alırsınız. Şifreyi veritabanında da değiştirin ya da (veri kaybını göze alarak) `db_data` volume'unu silin.
