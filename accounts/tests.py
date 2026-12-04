@@ -2,6 +2,8 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
+from .forms import UnitUpdateForm
+
 Unit = get_user_model()
 
 
@@ -132,6 +134,127 @@ class UnitManagementTests(TestCase):
         self.plain.is_active = False
         self.plain.save()
         self.assertFalse(self.client.login(username="birim", password="x-Gizli-123"))
+
+    def test_search_matches_username_and_display_name(self):
+        Unit.objects.create_user("kod42", password="x", display_name="Rektörlük Ofisi")
+        self.client.force_login(self.admin)
+        by_name = self.client.get(reverse("unit_list"), {"q": "Rektörlük"})
+        self.assertEqual([u.username for u in by_name.context["page"]], ["kod42"])
+        by_username = self.client.get(reverse("unit_list"), {"q": "kod4"})
+        self.assertEqual([u.username for u in by_username.context["page"]], ["kod42"])
+
+    def test_create_unit_rejects_case_insensitive_duplicate_username(self):
+        Unit.objects.create_user("ogrenci_isleri", password="x-Gizli-123", display_name="Öğrenci İşleri")
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            reverse("unit_create"),
+            {
+                "username": "Ogrenci_Isleri",
+                "display_name": "Başka",
+                "kind": Unit.Kind.UNIT,
+                "password1": "Cok-Guclu-Sifre-77",
+                "password2": "Cok-Guclu-Sifre-77",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "zaten kullanılıyor")
+        self.assertEqual(Unit.objects.filter(username__iexact="ogrenci_isleri").count(), 1)
+
+    def test_own_password_link_goes_to_password_change(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("unit_set_password", args=[self.admin.pk]))
+        self.assertRedirects(response, reverse("password_change"))
+        response = self.client.post(
+            reverse("unit_set_password", args=[self.admin.pk]),
+            {"new_password1": "Yeni-Sifre-456", "new_password2": "Yeni-Sifre-456"},
+        )
+        self.assertRedirects(response, reverse("password_change"))
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.check_password("x-Gizli-123"))
+
+    def test_list_links_own_row_to_password_change(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("unit_list"))
+        self.assertContains(response, reverse("password_change"))
+        self.assertNotContains(response, reverse("unit_set_password", args=[self.admin.pk]))
+        self.assertContains(response, reverse("unit_set_password", args=[self.plain.pk]))
+
+    def test_session_survives_own_password_change(self):
+        self.client.force_login(self.admin)
+        self.client.post(
+            reverse("password_change"),
+            {"old_password": "x-Gizli-123", "new_password1": "Yeni-Sifre-456", "new_password2": "Yeni-Sifre-456"},
+        )
+        self.assertEqual(self.client.get(reverse("unit_list")).status_code, 200)
+
+    def test_last_active_admin_cannot_be_removed(self):
+        form = UnitUpdateForm(
+            {"display_name": "Yönetici", "kind": Unit.Kind.UNIT, "is_active": "on"}, instance=self.admin
+        )
+        self.assertTrue(form.is_valid())
+        self.assertFalse(form.save_keeping_an_admin())
+        self.assertIn("aktif yönetici kalmayacağı", form.non_field_errors()[0])
+        self.admin.refresh_from_db()
+        self.assertEqual(self.admin.kind, Unit.Kind.ADMIN)
+
+    def test_last_active_admin_cannot_be_deactivated(self):
+        form = UnitUpdateForm({"display_name": "Yönetici", "kind": Unit.Kind.ADMIN}, instance=self.admin)
+        self.assertTrue(form.is_valid())
+        self.assertFalse(form.save_keeping_an_admin())
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.is_active)
+
+    def test_admin_change_allowed_when_another_active_admin_remains(self):
+        Unit.objects.create_superuser("root", password="x")
+        form = UnitUpdateForm({"display_name": "Yönetici", "kind": Unit.Kind.UNIT}, instance=self.admin)
+        self.assertTrue(form.is_valid())
+        self.assertTrue(form.save_keeping_an_admin())
+        self.admin.refresh_from_db()
+        self.assertEqual(self.admin.kind, Unit.Kind.UNIT)
+
+    def test_non_superuser_admin_cannot_manage_superuser(self):
+        root = Unit.objects.create_superuser("root", password="x-Gizli-123", display_name="Kök")
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(reverse("unit_update", args=[root.pk])).status_code, 403)
+        response = self.client.post(
+            reverse("unit_update", args=[root.pk]), {"display_name": "Ele geçirildi", "kind": "UNIT"}
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.client.post(
+            reverse("unit_set_password", args=[root.pk]),
+            {"new_password1": "Ele-Gecirildi-99", "new_password2": "Ele-Gecirildi-99"},
+        )
+        self.assertEqual(response.status_code, 403)
+        root.refresh_from_db()
+        self.assertEqual(root.display_name, "Kök")
+        self.assertTrue(root.check_password("x-Gizli-123"))
+        self.assertNotContains(self.client.get(reverse("unit_list")), reverse("unit_update", args=[root.pk]))
+
+    def test_superuser_can_manage_superuser(self):
+        root = Unit.objects.create_superuser("root", password="x-Gizli-123", display_name="Kök")
+        other = Unit.objects.create_superuser("root2", password="x-Gizli-123", display_name="Kök 2")
+        self.client.force_login(root)
+        response = self.client.post(
+            reverse("unit_set_password", args=[other.pk]),
+            {"new_password1": "Sifirlanan-Sifre-55", "new_password2": "Sifirlanan-Sifre-55"},
+        )
+        self.assertRedirects(response, reverse("unit_list"))
+
+    def test_non_admin_post_forbidden_and_data_unchanged(self):
+        self.client.force_login(self.plain)
+        response = self.client.post(
+            reverse("unit_update", args=[self.student.pk]), {"display_name": "Değişti", "kind": "ADMIN"}
+        )
+        self.assertEqual(response.status_code, 403)
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.display_name, "Öğrenci Bir")
+        self.assertEqual(self.student.kind, Unit.Kind.STUDENT)
+        response = self.client.post(
+            reverse("unit_set_password", args=[self.student.pk]),
+            {"new_password1": "Sifirlanan-Sifre-55", "new_password2": "Sifirlanan-Sifre-55"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Unit.objects.get(pk=self.student.pk).check_password("x-Gizli-123"))
 
 
 class PasswordChangeTests(TestCase):

@@ -56,11 +56,14 @@ def flow_transitions(request, pk):
         messages.success(request, "Geçişler kaydedildi.")
         return redirect("flow_transitions", pk=flow.pk)
     summary = flow.transition_map()
+    inactive_units = [unit for unit in form.participants if not unit.is_active]
     context = {
         "flow": flow,
         "form": form,
         "summary": summary,
         "unreachable": list(flow.unreachable_units()),
+        "inactive_units": inactive_units,
+        "start_inactive": not flow.start_unit.is_active,
         "start_has_no_exit": all(unit.pk != flow.start_unit_id for unit, _ in summary),
     }
     return render(request, "flows/flow_transitions.html", context)

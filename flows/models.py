@@ -8,6 +8,10 @@ from django.db.models import F, Q
 UNIT_ORDERING = ("display_name", "username")
 
 
+def unit_sort_key(unit):
+    return (unit.display_name or "", unit.username)
+
+
 class Flow(models.Model):
     name = models.CharField("Akış adı", max_length=200, unique=True)
     description = models.TextField("Açıklama", blank=True)
@@ -72,10 +76,9 @@ class Flow(models.Model):
         for transition in rows:
             sources[transition.from_unit_id] = transition.from_unit
             targets[transition.from_unit_id].append(transition.to_unit)
-        key = lambda unit: (unit.display_name or "", unit.username)
         return [
-            (sources[pk], sorted(targets[pk], key=key))
-            for pk in sorted(sources, key=lambda pk: key(sources[pk]))
+            (sources[pk], sorted(targets[pk], key=unit_sort_key))
+            for pk in sorted(sources, key=lambda pk: unit_sort_key(sources[pk]))
         ]
 
     def prune_transitions(self):

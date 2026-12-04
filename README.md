@@ -39,16 +39,21 @@ Birimler silinmez, pasife alınır. Belgesi olan akış silinemez (pasife alına
 ## Örnek veri
 
 ```sh
-python manage.py seed_demo [--password ŞİFRE]
+python manage.py seed_demo [--password ŞİFRE] [--admin-password ŞİFRE]
 ```
 
-Örnek birimleri (`yonetici`, `ogrenci_isleri`, `sekreter_bilgisayar`, `danisman_1`, `ogrenci_1` vb.) ve "Diploma Başvuru Formu" ile "Ders Muafiyet Dilekçesi" akışlarını oluşturur. Komut tekrar çalıştırılabilir; var olan birim ve akışlara dokunmaz. Yeni birimlerin şifresi `--password` argümanından, yoksa `DEMO_PASSWORD` ortam değişkeninden alınır; ikisi de yoksa rastgele bir şifre üretilip bir kez ekrana yazılır.
+Örnek birimleri (`yonetici`, `ogrenci_isleri`, `sekreter_bilgisayar`, `danisman_1`, `ogrenci_1` vb.) ve "Diploma Başvuru Formu" ile "Ders Muafiyet Dilekçesi" akışlarını oluşturur. Komut tekrar çalıştırılabilir; var olan birim ve akışlara (şifre dahil) dokunmaz.
+
+- `yonetici` hesabının şifresi diğer örnek birimlerden ayrıdır. Diğer birimler için `--password` ya da `DEMO_PASSWORD`, yönetici için `--admin-password` ya da `DEMO_ADMIN_PASSWORD` kullanılır.
+- Verilmeyen şifre için rastgele bir şifre üretilir ve yalnızca bir kez ekrana yazılır. Yalnızca `--password` verilirse yönetici için rastgele şifre üretilip yazdırılır.
+- Verilen şifreler Django şifre doğrulayıcılarından geçmelidir; geçmezse komut hata verip hiçbir şey oluşturmaz.
+- Var olan bir örnek kullanıcı beklenenden farklıysa (tür ya da pasif) komut uyarı yazar ve değiştirmez. Sonunda hiç aktif yönetici yoksa da uyarır.
 
 ## Yerel çalıştırma
 
 Gereksinim: Python 3.13. Veritabanı olarak varsayılan olarak SQLite (`db.sqlite3`) kullanılır.
 
-Windows (PowerShell):
+Windows (PowerShell). Betik çalıştırma ilkesi `Activate.ps1` dosyasını engellerse etkinleştirmeden devam edin ve komutları doğrudan `.\.venv\Scripts\python.exe` ile çalıştırın (ör. `.\.venv\Scripts\python.exe manage.py runserver`), ya da yalnızca o oturum için `Set-ExecutionPolicy -Scope Process RemoteSigned` çalıştırın.
 
 ```powershell
 python -m venv .venv
@@ -74,16 +79,36 @@ python manage.py runserver
 
 Uygulama http://127.0.0.1:8000/ adresinde açılır. Yönetim paneli: `/admin/`. Birimler (kullanıcılar) buradan oluşturulur.
 
-Testler: `python manage.py test`
+Testler (`DEBUG` açık olmalıdır, aksi halde `SECRET_KEY` istenir):
+
+```powershell
+$env:DEBUG = "1"; python manage.py test
+```
+
+```sh
+DEBUG=1 python manage.py test
+```
 
 ## Docker ile çalıştırma
 
 ```sh
 cp .env.example .env
-# .env içindeki SECRET_KEY ve POSTGRES_PASSWORD değerlerini değiştirin
+# .env içindeki SECRET_KEY, POSTGRES_PASSWORD ve ALLOWED_HOSTS değerlerini düzenleyin
 docker compose up --build -d
 docker compose exec web python manage.py createsuperuser
 ```
+
+`SECRET_KEY` rastgele ve en az 50 karakter olmalıdır; `.env.example` içindeki yer tutucu değer ya da kısa anahtarlar `DEBUG` kapalıyken reddedilir. Anahtar üretmek için:
+
+```sh
+python -c "import secrets; print(secrets.token_urlsafe(50))"
+```
+
+Notlar:
+
+- `ALLOWED_HOSTS` değerine sunucunun IP adresini ve/veya alan adını ekleyin (ör. `ALLOWED_HOSTS=localhost,127.0.0.1,10.0.0.5,belge.ornek.edu`); listede olmayan adresten gelen her istek 400 döner. Alan adıyla `https` kullanıyorsanız `CSRF_TRUSTED_ORIGINS` değerini de ekleyin.
+- `POSTGRES_PASSWORD` yalnızca veritabanı ilk oluşturulurken uygulanır. Sonradan `.env` içinde değiştirmek var olan veritabanının şifresini değiştirmez; bağlantı hatası alırsınız. Şifreyi veritabanında da değiştirin ya da (veri kaybını göze alarak) `db_data` volume'unu silin.
+- Hata ayıklama: `docker compose logs web` (uygulama hataları, reddedilen Host istekleri ve erişim kaydı burada görünür); veritabanı için `docker compose logs db`.
 
 Uygulama varsayılan olarak 8000 portunda yayınlanır. Veritabanı ve yüklenen dosyalar adlandırılmış volume'larda (`db_data`, `media_data`) tutulur. Açılışta `migrate` otomatik çalışır.
 
@@ -91,7 +116,7 @@ Uygulama varsayılan olarak 8000 portunda yayınlanır. Veritabanı ve yüklenen
 
 | Değişken | Açıklama | Varsayılan |
 |---|---|---|
-| `SECRET_KEY` | Django gizli anahtarı. `DEBUG` kapalıyken zorunlu. | yok |
+| `SECRET_KEY` | Django gizli anahtarı. `DEBUG` kapalıyken zorunlu; en az 50 karakter, yer tutucu olmayan bir değer. | yok |
 | `DEBUG` | `1`/`true` ile hata ayıklama modu. | kapalı |
 | `ALLOWED_HOSTS` | Virgülle ayrılmış alan adları. | `DEBUG` açıkken `localhost,127.0.0.1`, değilse boş |
 | `CSRF_TRUSTED_ORIGINS` | Virgülle ayrılmış kaynaklar (ör. `https://belge.ornek.edu`). | boş |
@@ -101,7 +126,8 @@ Uygulama varsayılan olarak 8000 portunda yayınlanır. Veritabanı ve yüklenen
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | PostgreSQL bağlantı bilgileri. | `belge_akis` / `belge_akis` / boş |
 | `POSTGRES_PORT` | PostgreSQL portu. | `5432` |
 | `MEDIA_ROOT` | Yüklenen dosyaların klasörü. | `./media` |
-| `MAX_UPLOAD_MB` | Yüklenebilecek en büyük dosya boyutu (MB). | `25` |
+| `MAX_UPLOAD_MB` | Yüklenebilecek en büyük dosya boyutu (MB). Boş bırakılırsa varsayılan; tam sayı değilse başlangıçta hata verir. | `25` |
+| `DEMO_PASSWORD` / `DEMO_ADMIN_PASSWORD` | Yalnızca `seed_demo`: örnek birimlerin / `yonetici` hesabının şifresi. | rastgele |
 | `WEB_PORT` | Yalnızca docker compose: ana makinede yayınlanan port. | `8000` |
 
 Logo ve favicon `static/img/` altındadır; dosya adları `config/settings.py` içindeki `BRAND_LOGO` ve `BRAND_FAVICON` ile belirlenir.

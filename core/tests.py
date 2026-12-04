@@ -1,3 +1,8 @@
+import os
+import subprocess
+import sys
+
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -21,3 +26,42 @@ class InboxTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Belge Akış Sistemi")
         self.assertNotContains(response, "yok.svg")
+
+
+class SettingsEnvironmentTests(TestCase):
+    def load_settings(self, **env):
+        base = {k: v for k, v in os.environ.items() if k not in {"DEBUG", "SECRET_KEY", "MAX_UPLOAD_MB", "SECURE_HSTS_SECONDS", "USE_HTTPS"}}
+        return subprocess.run(
+            [sys.executable, "-c", "import config.settings as s; print(s.MAX_UPLOAD_MB, s.TIME_ZONE)"],
+            cwd=settings.BASE_DIR,
+            env={**base, "DJANGO_SETTINGS_MODULE": "config.settings", **env},
+            capture_output=True,
+            text=True,
+        )
+
+    def test_placeholder_and_short_secret_keys_rejected_when_debug_off(self):
+        for key in ("degistirin-uzun-rastgele-bir-deger", "kisa-anahtar", "x" * 49):
+            result = self.load_settings(DEBUG="0", SECRET_KEY=key)
+            self.assertNotEqual(result.returncode, 0, key)
+            self.assertIn("ImproperlyConfigured", result.stderr)
+            self.assertIn("secrets.token_urlsafe(50)", result.stderr)
+
+    def test_missing_secret_key_rejected_when_debug_off(self):
+        result = self.load_settings(DEBUG="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SECRET_KEY", result.stderr)
+
+    def test_long_secret_key_and_empty_numeric_values_accepted(self):
+        result = self.load_settings(
+            DEBUG="0", SECRET_KEY="k" * 60, MAX_UPLOAD_MB="", SECURE_HSTS_SECONDS="", USE_HTTPS="1"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), ["25", "Asia/Famagusta"])
+
+    def test_non_numeric_value_gives_clear_error(self):
+        result = self.load_settings(DEBUG="1", MAX_UPLOAD_MB="abc")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MAX_UPLOAD_MB", result.stderr)
+
+    def test_debug_allows_missing_secret_key(self):
+        self.assertEqual(self.load_settings(DEBUG="1").returncode, 0)

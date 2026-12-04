@@ -33,8 +33,14 @@
           <td>{{ unit.get_kind_display }}</td>
           <td>{% if unit.is_active %}<span class="badge badge-on">Aktif</span>{% else %}<span class="badge badge-off">Pasif</span>{% endif %}</td>
           <td class="actions">
+            {% if not unit.is_superuser or request.user.is_superuser %}
             <a href="{% url 'unit_update' unit.pk %}">Düzenle</a>
+            {% if unit.pk == request.user.pk %}
+            <a href="{% url 'password_change' %}">Şifremi değiştir</a>
+            {% else %}
             <a href="{% url 'unit_set_password' unit.pk %}">Şifre belirle</a>
+            {% endif %}
+            {% endif %}
           </td>
         </tr>
         {% endfor %}

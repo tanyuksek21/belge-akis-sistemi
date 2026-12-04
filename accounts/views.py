@@ -1,6 +1,7 @@
 from django.contrib import messages
 from django.contrib.auth.forms import SetPasswordForm
 from django.contrib.auth.views import PasswordChangeView
+from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
@@ -11,6 +12,11 @@ from .models import Unit
 from .permissions import admin_required
 
 UNITS_PER_PAGE = 25
+
+
+def ensure_can_manage(editor, unit):
+    if unit.is_superuser and not editor.is_superuser:
+        raise PermissionDenied
 
 
 @admin_required
@@ -53,9 +59,9 @@ def unit_create(request):
 @admin_required
 def unit_update(request, pk):
     unit = get_object_or_404(Unit, pk=pk)
+    ensure_can_manage(request.user, unit)
     form = UnitUpdateForm(request.POST or None, instance=unit, editor=request.user)
-    if request.method == "POST" and form.is_valid():
-        form.save()
+    if request.method == "POST" and form.is_valid() and form.save_keeping_an_admin():
         messages.success(request, f"“{unit}” birimi güncellendi.")
         return redirect("unit_list")
     return render(request, "accounts/unit_form.html", {"form": form, "unit": unit})
@@ -64,6 +70,9 @@ def unit_update(request, pk):
 @admin_required
 def unit_set_password(request, pk):
     unit = get_object_or_404(Unit, pk=pk)
+    if unit.pk == request.user.pk:
+        return redirect("password_change")
+    ensure_can_manage(request.user, unit)
     form = SetPasswordForm(unit, request.POST or None)
     if request.method == "POST" and form.is_valid():
         form.save()

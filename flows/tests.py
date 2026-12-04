@@ -1,13 +1,16 @@
 import io
+import os
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.urls import reverse
 
-from .models import Flow, FlowTransition
+from .forms import FlowTransitionsForm
+from .models import Flow, FlowTransition, unit_sort_key
 
 Unit = get_user_model()
 
@@ -105,6 +108,23 @@ class AccessTests(FlowFixtureMixin, TestCase):
             self.assertEqual(self.client.get(url).status_code, 403, url)
         self.assertEqual(self.client.post(reverse("flow_delete", args=[self.flow.pk])).status_code, 403)
         self.assertTrue(Flow.objects.filter(pk=self.flow.pk).exists())
+
+    def test_non_admin_post_gets_403_and_changes_nothing(self):
+        self.client.force_login(self.plain)
+        before_transitions = set(self.flow.transitions.values_list("pk", flat=True))
+        payload = {"name": "Ele geçirildi", "start_unit": self.b.pk, "units": [self.b.pk], "is_active": "on"}
+        self.assertEqual(self.client.post(reverse("flow_create"), payload).status_code, 403)
+        self.assertFalse(Flow.objects.filter(name="Ele geçirildi").exists())
+        self.assertEqual(self.client.post(reverse("flow_update", args=[self.flow.pk]), payload).status_code, 403)
+        self.assertEqual(
+            self.client.post(reverse("flow_transitions", args=[self.flow.pk]), {f"to_{self.a.pk}": [self.c.pk]}).status_code,
+            403,
+        )
+        self.flow.refresh_from_db()
+        self.assertEqual(self.flow.name, "Test Akışı")
+        self.assertEqual(self.flow.start_unit, self.a)
+        self.assertEqual(set(self.flow.units.all()), {self.a, self.b, self.c})
+        self.assertEqual(set(self.flow.transitions.values_list("pk", flat=True)), before_transitions)
 
     def test_admin_sees_pages(self):
         self.client.force_login(self.admin)
@@ -209,6 +229,95 @@ class FlowDesignTests(FlowFixtureMixin, TestCase):
             {(self.a.pk, self.b.pk), (self.b.pk, self.a.pk)},
         )
 
+    def test_update_adds_start_unit_missing_from_participants(self):
+        response = self.client.post(
+            reverse("flow_update", args=[self.flow.pk]),
+            {"name": "Test Akışı", "start_unit": self.a.pk, "units": [self.b.pk, self.c.pk], "is_active": "on"},
+        )
+        self.assertRedirects(response, reverse("flow_transitions", args=[self.flow.pk]))
+        self.assertEqual(set(self.flow.units.all()), {self.a, self.b, self.c})
+
+    def test_update_start_unit_changed_to_non_participant(self):
+        response = self.client.post(
+            reverse("flow_update", args=[self.flow.pk]),
+            {"name": "Test Akışı", "start_unit": self.d.pk, "units": [self.a.pk, self.b.pk], "is_active": "on"},
+        )
+        self.assertRedirects(response, reverse("flow_transitions", args=[self.flow.pk]))
+        self.flow.refresh_from_db()
+        self.assertEqual(self.flow.start_unit, self.d)
+        self.assertEqual(set(self.flow.units.all()), {self.a, self.b, self.d})
+
+    def test_inactive_unit_cannot_be_new_start_unit(self):
+        self.d.is_active = False
+        self.d.save()
+        response = self.client.post(
+            reverse("flow_update", args=[self.flow.pk]),
+            {"name": "Test Akışı", "start_unit": self.d.pk, "units": [self.a.pk], "is_active": "on"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["form"].errors["start_unit"])
+        self.flow.refresh_from_db()
+        self.assertEqual(self.flow.start_unit, self.a)
+        response = self.client.post(
+            reverse("flow_create"),
+            {"name": "Pasif Başlangıç", "start_unit": self.d.pk, "units": [self.d.pk], "is_active": "on"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(Flow.objects.filter(name="Pasif Başlangıç").exists())
+
+    def test_existing_inactive_start_unit_stays_selectable_on_edit(self):
+        self.a.is_active = False
+        self.a.save()
+        response = self.client.get(reverse("flow_update", args=[self.flow.pk]))
+        self.assertIn(self.a, response.context["form"].fields["start_unit"].queryset)
+        response = self.client.post(
+            reverse("flow_update", args=[self.flow.pk]),
+            {"name": "Test Akışı", "start_unit": self.a.pk, "units": [self.a.pk, self.b.pk], "is_active": "on"},
+        )
+        self.assertRedirects(response, reverse("flow_transitions", args=[self.flow.pk]))
+
+    def test_transitions_page_warns_about_inactive_units(self):
+        url = reverse("flow_transitions", args=[self.flow.pk])
+        self.assertNotContains(self.client.get(url), "pasif")
+        self.c.is_active = False
+        self.c.save()
+        self.assertContains(self.client.get(url), "Pasif katılımcı birimler var")
+        self.a.is_active = False
+        self.a.save()
+        self.assertContains(self.client.get(url), "Başlangıç birimi (Öğrenci İşleri) pasif")
+
+    def test_transitions_double_submit_does_not_fail(self):
+        url = reverse("flow_transitions", args=[self.flow.pk])
+        form = FlowTransitionsForm(self.flow, {f"to_{self.a.pk}": [self.b.pk, self.c.pk]})
+        self.assertTrue(form.is_valid())
+        FlowTransition.objects.create(flow=self.flow, from_unit=self.a, to_unit=self.c)
+        form.save()
+        self.assertEqual(self.flow.transitions.filter(from_unit=self.a).count(), 2)
+        response = self.client.post(url, {f"to_{self.a.pk}": [self.b.pk, self.c.pk]})
+        self.assertRedirects(response, url)
+
+    def test_transitions_save_ignores_participant_removed_meanwhile(self):
+        form = FlowTransitionsForm(self.flow, {f"to_{self.a.pk}": [self.b.pk, self.c.pk]})
+        self.assertTrue(form.is_valid())
+        self.flow.units.remove(self.c)
+        form.save()
+        self.assertEqual(
+            set(self.flow.transitions.filter(from_unit=self.a).values_list("to_unit_id", flat=True)),
+            {self.b.pk},
+        )
+
+    def test_summary_and_cards_share_order(self):
+        z = make_unit("zz", "Zeynep")
+        e = make_unit("ee", "Çağla")
+        self.flow.units.add(z, e)
+        FlowTransition.objects.create(flow=self.flow, from_unit=z, to_unit=e)
+        FlowTransition.objects.create(flow=self.flow, from_unit=self.a, to_unit=z)
+        response = self.client.get(reverse("flow_transitions", args=[self.flow.pk]))
+        card_order = [unit for unit, _ in response.context["form"].rows]
+        self.assertEqual(card_order, sorted(card_order, key=unit_sort_key))
+        summary_order = [unit for unit, _ in response.context["summary"]]
+        self.assertEqual(summary_order, [u for u in card_order if u in summary_order])
+
     def test_duplicate_name_rejected(self):
         response = self.client.post(
             reverse("flow_create"),
@@ -228,6 +337,13 @@ class FlowDesignTests(FlowFixtureMixin, TestCase):
 
 
 class SeedDemoTests(TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("DEMO_PASSWORD", None)
+        os.environ.pop("DEMO_ADMIN_PASSWORD", None)
+
     def run_seed(self, *args):
         out = io.StringIO()
         call_command("seed_demo", *args, stdout=out)
@@ -235,7 +351,8 @@ class SeedDemoTests(TestCase):
 
     def test_seed_is_idempotent_and_builds_flows(self):
         first = self.run_seed()
-        self.assertIn("Rastgele şifre", first)
+        self.assertIn("Rastgele şifre, yonetici", first)
+        self.assertIn("Rastgele şifre, diğer", first)
         counts = (Unit.objects.count(), Flow.objects.count(), FlowTransition.objects.count())
         self.assertEqual(counts, (10, 2, 11))
 
@@ -260,12 +377,68 @@ class SeedDemoTests(TestCase):
         self.assertEqual(Unit.objects.get(username="yonetici").kind, Unit.Kind.ADMIN)
         self.assertEqual(Unit.objects.filter(kind=Unit.Kind.STUDENT).count(), 2)
 
+    def test_random_mode_uses_separate_passwords(self):
+        output = self.run_seed()
+        lines = [line for line in output.splitlines() if line.startswith("Rastgele şifre")]
+        self.assertEqual(len({line.rsplit(": ", 1)[1] for line in lines}), 2)
+        by_label = {
+            ("yonetici" in line): line.rsplit(": ", 1)[1]
+            for line in output.splitlines()
+            if line.startswith("Rastgele şifre")
+        }
+        self.assertTrue(Unit.objects.get(username="yonetici").check_password(by_label[True]))
+        self.assertFalse(Unit.objects.get(username="yonetici").check_password(by_label[False]))
+        self.assertTrue(Unit.objects.get(username="dekanlik").check_password(by_label[False]))
+
     def test_password_argument_used_and_existing_untouched(self):
         existing = make_unit("ogrenci_1", "Eski Ad")
         old_hash = existing.password
         output = self.run_seed("--password", "Deneme-Sifre-91")
-        self.assertNotIn("Rastgele", output)
-        self.assertTrue(Unit.objects.get(username="yonetici").check_password("Deneme-Sifre-91"))
+        self.assertIn("Rastgele şifre, yonetici", output)
+        self.assertNotIn("diğer", output)
+        self.assertTrue(Unit.objects.get(username="dekanlik").check_password("Deneme-Sifre-91"))
+        self.assertFalse(Unit.objects.get(username="yonetici").check_password("Deneme-Sifre-91"))
         existing.refresh_from_db()
         self.assertEqual(existing.password, old_hash)
         self.assertEqual(existing.display_name, "Eski Ad")
+
+    def test_both_passwords_given_prints_nothing_random(self):
+        output = self.run_seed("--password", "Deneme-Sifre-91", "--admin-password", "Yonetici-Sifre-17")
+        self.assertNotIn("Rastgele", output)
+        self.assertTrue(Unit.objects.get(username="yonetici").check_password("Yonetici-Sifre-17"))
+        self.assertTrue(Unit.objects.get(username="danisman_1").check_password("Deneme-Sifre-91"))
+
+    def test_environment_passwords_used(self):
+        os.environ["DEMO_PASSWORD"] = "Ortam-Sifre-4321"
+        os.environ["DEMO_ADMIN_PASSWORD"] = "Ortam-Yonetici-9876"
+        output = self.run_seed()
+        self.assertNotIn("Rastgele", output)
+        self.assertTrue(Unit.objects.get(username="ogrenci_1").check_password("Ortam-Sifre-4321"))
+        self.assertTrue(Unit.objects.get(username="yonetici").check_password("Ortam-Yonetici-9876"))
+
+    def test_environment_password_only_gives_random_admin(self):
+        os.environ["DEMO_PASSWORD"] = "Ortam-Sifre-4321"
+        output = self.run_seed()
+        self.assertIn("Rastgele şifre, yonetici", output)
+        self.assertFalse(Unit.objects.get(username="yonetici").check_password("Ortam-Sifre-4321"))
+
+    def test_weak_password_rejected_without_changes(self):
+        for args in (("--password", "12345678"), ("--admin-password", "kisa")):
+            with self.assertRaises(CommandError) as raised:
+                self.run_seed(*args)
+            self.assertIn("geçersiz", str(raised.exception))
+        self.assertEqual(Unit.objects.count(), 0)
+
+    def test_warns_about_unexpected_existing_units(self):
+        make_unit("yonetici", "Yönetici", is_active=False)
+        make_unit("ogrenci_1", "Öğrenci 1", kind=Unit.Kind.UNIT)
+        output = self.run_seed()
+        self.assertIn("yonetici zaten var ve pasif", output)
+        self.assertIn("ogrenci_1 zaten var ama türü Birim", output)
+        self.assertIn("yonetici zaten var ama türü Birim", output)
+        self.assertIn("aktif yönetici yok", output)
+
+    def test_no_warning_when_existing_units_match(self):
+        self.run_seed()
+        second = self.run_seed()
+        self.assertNotIn("Uyarı", second)

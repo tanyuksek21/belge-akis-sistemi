@@ -1,5 +1,7 @@
 from django import forms
 from django.contrib.auth.forms import BaseUserCreationForm
+from django.db import transaction
+from django.db.models import Q
 
 from .models import Unit
 
@@ -14,6 +16,14 @@ class UnitCreateForm(BaseUserCreationForm):
         self.fields["display_name"].required = True
         self.fields["password1"].label = "Şifre"
         self.fields["password2"].label = "Şifre (tekrar)"
+
+    def clean_username(self):
+        username = self.cleaned_data["username"]
+        if Unit.objects.filter(username__iexact=username).exists():
+            raise forms.ValidationError(
+                "Bu kullanıcı adı (büyük/küçük harf farkı gözetilmeden) zaten kullanılıyor."
+            )
+        return username
 
 
 class UnitUpdateForm(forms.ModelForm):
@@ -31,3 +41,21 @@ class UnitUpdateForm(forms.ModelForm):
                 self.fields[name].disabled = True
             self.fields["kind"].help_text = "Kendi hesabınızın türünü değiştiremezsiniz."
             self.fields["is_active"].help_text = "Kendi hesabınızı pasife alamazsınız."
+
+    def save_keeping_an_admin(self):
+        """Kaydeder; kayıttan sonra aktif yönetici kalmayacaksa kaydetmez ve False döndürür."""
+        with transaction.atomic():
+            active_admin_ids = set(
+                Unit.objects.select_for_update()
+                .filter(Q(kind=Unit.Kind.ADMIN) | Q(is_superuser=True), is_active=True)
+                .values_list("pk", flat=True)
+            )
+            updated = self.instance
+            remains = bool(active_admin_ids - {updated.pk}) or (
+                updated.is_active and updated.is_admin_unit
+            )
+            if not remains:
+                self.add_error(None, "Bu değişiklikten sonra sistemde aktif yönetici kalmayacağı için kaydedilemedi.")
+                return False
+            self.save()
+        return True

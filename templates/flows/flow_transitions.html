@@ -23,6 +23,15 @@
   {% if start_has_no_exit %}
   <div class="alert alert-warning">Başlangıç birimi ({{ flow.start_unit }}) için hiç çıkış tanımlı değil; belge ilk adımdan ilerleyemez.</div>
   {% endif %}
+  {% if start_inactive %}
+  <div class="alert alert-warning">Başlangıç birimi ({{ flow.start_unit }}) pasif; bu akışta yeni belge başlatılamaz.</div>
+  {% endif %}
+  {% if inactive_units %}
+  <div class="alert alert-warning">
+    Pasif katılımcı birimler var; bu birimlere belge gönderilemez:
+    {% for unit in inactive_units %}{{ unit }}{% if not forloop.last %}, {% endif %}{% endfor %}.
+  </div>
+  {% endif %}
   {% if unreachable %}
   <div class="alert alert-warning">
     Başlangıç biriminden ulaşılamayan birimler var:

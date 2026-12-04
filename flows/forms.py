@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
 
-from .models import UNIT_ORDERING, FlowTransition, Flow
+from .models import UNIT_ORDERING, Flow, FlowTransition, unit_sort_key
 
 Unit = get_user_model()
 
@@ -29,14 +29,19 @@ class FlowForm(forms.ModelForm):
     def __init__(self, *args, creator=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.creator = creator
-        units = Unit.objects.filter(is_active=True)
+        start_choices = Unit.objects.filter(is_active=True)
+        unit_choices = start_choices
         if self.instance.pk:
-            units = Unit.objects.filter(
-                Q(is_active=True) | Q(flows=self.instance) | Q(pk=self.instance.start_unit_id)
-            ).distinct()
-        units = units.order_by(*UNIT_ORDERING)
+            member_ids = self.instance.units.values("pk")
+            start_choices = Unit.objects.filter(
+                Q(is_active=True) | Q(pk=self.instance.start_unit_id)
+            )
+            unit_choices = Unit.objects.filter(
+                Q(is_active=True) | Q(pk__in=member_ids) | Q(pk=self.instance.start_unit_id)
+            )
+        self.fields["start_unit"].queryset = start_choices.order_by(*UNIT_ORDERING)
+        self.fields["units"].queryset = unit_choices.order_by(*UNIT_ORDERING)
         for name in ("start_unit", "units"):
-            self.fields[name].queryset = units
             self.fields[name].label_from_instance = unit_label
         self.fields["start_unit"].empty_label = "Birim seçin"
         self.fields["units"].required = False
@@ -46,7 +51,7 @@ class FlowForm(forms.ModelForm):
         start = cleaned.get("start_unit")
         units = cleaned.get("units")
         if start and units is not None and start not in units:
-            cleaned["units"] = units | Unit.objects.filter(pk=start.pk)
+            cleaned["units"] = [*units, start]
         return cleaned
 
     def save(self, commit=True):
@@ -55,6 +60,8 @@ class FlowForm(forms.ModelForm):
             flow.created_by = self.creator
         if commit:
             with transaction.atomic():
+                if flow.pk:
+                    Flow.objects.select_for_update().get(pk=flow.pk)
                 flow.save()
                 self.save_m2m()
                 flow.prune_transitions()
@@ -65,7 +72,7 @@ class FlowTransitionsForm(forms.Form):
     def __init__(self, flow, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.flow = flow
-        self.participants = list(flow.units.order_by(*UNIT_ORDERING))
+        self.participants = sorted(flow.units.all(), key=unit_sort_key)
         existing = defaultdict(list)
         for from_id, to_id in flow.transitions.values_list("from_unit_id", "to_unit_id"):
             existing[from_id].append(to_id)
@@ -88,12 +95,16 @@ class FlowTransitionsForm(forms.Form):
         return [(unit, self[self.field_name(unit.pk)]) for unit in self.participants]
 
     def save(self):
-        desired = {
-            (unit.pk, target)
-            for unit in self.participants
-            for target in self.cleaned_data[self.field_name(unit.pk)]
-        }
         with transaction.atomic():
+            Flow.objects.select_for_update().get(pk=self.flow.pk)
+            member_ids = set(self.flow.units.values_list("pk", flat=True))
+            desired = {
+                (unit.pk, target)
+                for unit in self.participants
+                if unit.pk in member_ids
+                for target in self.cleaned_data.get(self.field_name(unit.pk), [])
+                if target in member_ids and target != unit.pk
+            }
             current = {
                 (from_id, to_id): pk
                 for pk, from_id, to_id in self.flow.transitions.values_list(
@@ -104,6 +115,9 @@ class FlowTransitionsForm(forms.Form):
             if stale:
                 self.flow.transitions.filter(pk__in=stale).delete()
             FlowTransition.objects.bulk_create(
-                FlowTransition(flow=self.flow, from_unit_id=from_id, to_unit_id=to_id)
-                for from_id, to_id in sorted(desired - current.keys())
+                [
+                    FlowTransition(flow=self.flow, from_unit_id=from_id, to_unit_id=to_id)
+                    for from_id, to_id in sorted(desired - current.keys())
+                ],
+                ignore_conflicts=True,
             )
