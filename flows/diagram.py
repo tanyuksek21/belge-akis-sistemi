@@ -2,8 +2,11 @@
 
 Birimler başlangıç biriminden itibaren BFS katmanlarına, soldan sağa yerleştirilir. Aynı katmandakiler
 alt alta durur. Başlangıçtan ulaşılamayanlar en sağdaki ek katmana konur. Oklar üç biçimde çizilir:
-ileri (BFS gereği hep bitişik katmana), aynı katman (sağ kenarda dışa taşan eğri) ve geri dönüş (altta
-kavis). Kavisler ayrı "şeritlerde" çizilir, böylece üst üste binmezler.
+ileri (BFS gereği hep bitişik katmana), aynı katman (sağ kenarda dışa taşan eğri) ve geri dönüş (kutuların
+solundaki sütun aralıklarından inip altta uzanan yol). Aynı katman eğrileri katman başına numaralı
+"şeritlerde" taşar ve katmandan sonraki boşluk en büyük taşmaya göre genişler; geri dönüş yolları kutuların
+içinden değil, yalnızca sütun aralıklarından ve kutuların altından geçer. Böylece hiçbir ok bir kutunun
+üstünden geçmez. Okların kendi aralarında kesişmesi mümkündür.
 Koordinatlar yalnızca girdiye bağlıdır (deterministik).
 """
 
@@ -24,6 +27,23 @@ def _round(value):
 def _truncate(text, limit):
     text = " ".join((text or "").split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _rounded_path(points, radius):
+    """Dik kesimli çok noktalı yolu köşeleri yuvarlatılmış SVG yoluna çevirir."""
+    parts = [f"M{_round(points[0][0])},{_round(points[0][1])}"]
+    for index in range(1, len(points) - 1):
+        (px, py), (cx, cy), (nx, ny) = points[index - 1], points[index], points[index + 1]
+        before = abs(cx - px) + abs(cy - py)
+        after = abs(nx - cx) + abs(ny - cy)
+        r = min(radius, before / 2, after / 2)
+        sx = (px > cx) - (px < cx)
+        sy = (py > cy) - (py < cy)
+        ex = (nx > cx) - (nx < cx)
+        ey = (ny > cy) - (ny < cy)
+        parts.append(f"L{_round(cx + sx * r)},{_round(cy + sy * r)} Q{_round(cx)},{_round(cy)} {_round(cx + ex * r)},{_round(cy + ey * r)}")
+    parts.append(f"L{_round(points[-1][0])},{_round(points[-1][1])}")
+    return " ".join(parts)
 
 
 def compute_layout(node_ids, edges, start_id, compact=False):
@@ -96,34 +116,57 @@ def compute_layout(node_ids, edges, start_id, compact=False):
 
     for lane, edge in enumerate(sorted(arcs_bottom, key=span)):
         edge["lane"] = lane
-    for lane, edge in enumerate(e for e in classified if e["kind"] == "same"):
-        edge["lane"] = lane
+    same_count = defaultdict(int)
+    for edge in classified:
+        if edge["kind"] == "same":
+            edge["lane"] = same_count[layer_of[edge["from"]]]  # şeritler katman başına numaralanır
+            same_count[layer_of[edge["from"]]] += 1
 
     top_margin = pad
     bottom_margin = pad + (len(arcs_bottom) + 1) * lane_step if arcs_bottom else pad
 
+    # Geri dönüş yolları kutuların solundaki sütun aralıklarından iner/çıkar: her uç için aralıkta bir dikey yuva.
+    leg_ends = defaultdict(list)  # katman -> [(şerit, ok sırası, uç)]
+    for number, edge in enumerate(classified):
+        if edge["kind"] == "back":
+            leg_ends[layer_of[edge["from"]]].append((edge["lane"], number, "s"))
+            leg_ends[layer_of[edge["to"]]].append((edge["lane"], number, "t"))
+    for ends in leg_ends.values():
+        ends.sort(reverse=True)
+
+    # Aynı katman eğrisinin sağa en çok taştığı mesafe (kübik eğrinin tepesi 0,75 x kavis payı).
+    overflow = {
+        index: _round(0.75 * (size["bulge"] + lane_step * (same_count[index] - 1))) for index in same_count
+    }
+
     tallest = max(len(layer) for layer in layers)
     column_height = tallest * h + (tallest - 1) * gy
+    column_x = []
+    cursor = pad + len(leg_ends[0]) * lane_step
+    for index in range(len(layers)):
+        if index:
+            gap = max(gx, overflow.get(index - 1, 0) + lane_step) + len(leg_ends[index]) * lane_step
+            cursor += w + gap
+        column_x.append(cursor)
+    leg_x = {}
+    for index, ends in leg_ends.items():
+        for slot, (_, number, end) in enumerate(ends):
+            leg_x[(number, end)] = column_x[index] - lane_step * (slot + 1)
     coords = {}
     for index, layer in enumerate(layers):
         used = len(layer) * h + (len(layer) - 1) * gy
         top = top_margin + (column_height - used) / 2
         for position, node in enumerate(layer):
             coords[node] = {
-                "x": _round(pad + index * (w + gx)),
+                "x": _round(column_x[index]),
                 "y": _round(top + position * (h + gy)),
                 "w": w,
                 "h": h,
                 "layer": index,
                 "unreachable": node in unreachable,
             }
-    content_right = pad + len(layers) * w + (len(layers) - 1) * gx
-    # Same-layer kavisleri son katmanın sağına taşabilir.
-    same_edges = [e for e in classified if e["kind"] == "same"]
-    right_extra = 0
-    if same_edges and any(layer_of[e["from"]] == len(layers) - 1 for e in same_edges):
-        right_extra = size["bulge"] + lane_step * (max(e["lane"] for e in same_edges) + 1)
-    width = content_right + pad + right_extra
+    content_right = column_x[-1] + w
+    width = content_right + pad + overflow.get(len(layers) - 1, 0)
     content_bottom = top_margin + column_height
     height = content_bottom + bottom_margin
 
@@ -138,8 +181,9 @@ def compute_layout(node_ids, edges, start_id, compact=False):
             ports[(a, "right")].append((coords[b]["y"], number, "s"))
             ports[(b, "right")].append((coords[a]["y"], number, "t"))
         else:
-            ports[(a, "bottom")].append((coords[b]["x"], number, "s"))
-            ports[(b, "bottom")].append((coords[a]["x"], number, "t"))
+            # Geri dönüş uçları sol kenarın altında toplanır (ileri okların girişinin altı).
+            ports[(a, "left")].append((height + edge["lane"], number, "s"))
+            ports[(b, "left")].append((height + edge["lane"], number, "t"))
     point = {}
     for (node, side), items in ports.items():
         items.sort()
@@ -148,10 +192,8 @@ def compute_layout(node_ids, edges, start_id, compact=False):
             fraction = (index + 1) / (len(items) + 1)
             if side == "right":
                 point[(number, end)] = (box["x"] + w, box["y"] + h * fraction)
-            elif side == "left":
-                point[(number, end)] = (box["x"], box["y"] + h * fraction)
             else:
-                point[(number, end)] = (box["x"] + w * fraction, box["y"] + h)
+                point[(number, end)] = (box["x"], box["y"] + h * fraction)
 
     result_edges = []
     for number, edge in enumerate(classified):
@@ -164,10 +206,10 @@ def compute_layout(node_ids, edges, start_id, compact=False):
             bulge = size["bulge"] + lane_step * edge["lane"]
             path = f"M{_round(x1)},{_round(y1)} C{_round(x1 + bulge)},{_round(y1)} {_round(x2 + bulge)},{_round(y2)} {_round(x2)},{_round(y2)}"
         else:
-            # Kübik eğrinin tepe noktası t=0.5'te (y0 + 3Y + 3Y + y1) / 8; istenen derinliğe göre Y bulunur.
-            extreme = content_bottom + lane_step * (edge["lane"] + 1)
-            control = (extreme * 8 - y1 - y2) / 6
-            path = f"M{_round(x1)},{_round(y1)} C{_round(x1)},{_round(control)} {_round(x2)},{_round(control)} {_round(x2)},{_round(y2)}"
+            # Kaynağın solundaki aralıktan alt şeride iner, hedefin solundaki aralıktan çıkıp hedefe girer.
+            lane_y = content_bottom + lane_step * (edge["lane"] + 1)
+            leg_s, leg_t = leg_x[(number, "s")], leg_x[(number, "t")]
+            path = _rounded_path([(x1, y1), (leg_s, y1), (leg_s, lane_y), (leg_t, lane_y), (leg_t, y2), (x2, y2)], lane_step / 2)
         result_edges.append({**edge, "path": path})
 
     return {
@@ -179,8 +221,10 @@ def compute_layout(node_ids, edges, start_id, compact=False):
     }
 
 
-def build_flow_diagram(flow, current_unit_id=None, compact=False, prefix="fd"):
-    """Akışın kayıtlı geçişlerinden şablonun çizeceği veriyi üretir (sabit sayıda sorgu)."""
+def build_flow_diagram(flow, current_unit_id=None, compact=False, prefix="fd", show_admin=True):
+    """Akışın kayıtlı geçişlerinden şablonun çizeceği veriyi üretir (sabit sayıda sorgu).
+
+    show_admin=False: yönetimsel işaretler (pasif, ulaşılamıyor, dönüş yok) etiket, sınıf, başlık ve lejantta gösterilmez."""
     units = {unit.pk: unit for unit in flow.units.all()}
     start = flow.start_unit
     units.setdefault(start.pk, start)
@@ -192,7 +236,9 @@ def build_flow_diagram(flow, current_unit_id=None, compact=False, prefix="fd"):
     layout = compute_layout(ordered, transitions, start.pk, compact=compact)
 
     unreachable = {pk for pk, box in layout["nodes"].items() if box["unreachable"]}
-    no_return = set(flow.units_without_return_path().values_list("pk", flat=True))
+    no_return = set(flow.units_without_return_path().values_list("pk", flat=True)) if show_admin else set()
+    if not show_admin:
+        unreachable = set()
     limit = SIZES[bool(compact)]["chars"]
 
     nodes = []
@@ -210,7 +256,7 @@ def build_flow_diagram(flow, current_unit_id=None, compact=False, prefix="fd"):
         if pk in no_return:
             css.append("fd-noreturn")
             tags.append("Dönüş yok")
-        if not unit.is_active:
+        if show_admin and not unit.is_active:
             css.append("fd-inactive")
             tags.append("Pasif")
         if pk == current_unit_id:

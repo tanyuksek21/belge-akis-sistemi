@@ -1093,7 +1093,13 @@ class ReassignTests(DocumentTestCase):
         self.login(self.admin)
         page = self.client.get(detail)
         self.assertContains(page, "Belgeyi başka birime aktar")
-        self.assertNotContains(page, "(pasif)")  # pasif birim aktarma seçeneği olarak sunulmaz
+        options = str(page.context["reassign_form"]["target"])  # aktarma <select> öğesi
+        self.assertIn(f'value="{self.dan.pk}"', options)  # aktif katılımcı seçenekte olmalı
+        self.assertIn(f'value="{self.bol.pk}"', options)
+        self.assertNotIn(f'value="{self.passive.pk}"', options)  # pasif birim sunulmaz
+        targets = page.context["reassign_form"].fields["target"].queryset
+        self.assertIn(self.dan, targets)
+        self.assertNotIn(self.passive, targets)
         self.assertEqual(self.client.get(url).status_code, 405)
         response = self.client.post(url, {"target": self.dan.pk, "note": "yönlendirme"})
         self.assertRedirects(response, detail)
@@ -1775,6 +1781,29 @@ class DocumentDiagramTests(DocumentTestCase):
         self.assertNotContains(self.client.get(url), "flow-diagram")
         self.login(self.dan)  # ilgisiz
         self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_admin_markings_hidden_from_non_admin_initiator(self):
+        self.flow.units.add(self.out)  # akışta ama başlangıçtan ulaşılamayan birim
+        document = self.new_document(reference="SEMA-2")
+        url = reverse("document_detail", args=[document.pk])
+        markers = ("Pasif)", "Ulaşılamıyor", "Dönüş yok", "fd-inactive", "fd-unreachable", "fd-noreturn", "başlangıçtan ulaşılamıyor", "dönüş yolu yok")
+        self.login(self.admin)
+        page = self.client.get(url)
+        for marker in markers:
+            self.assertContains(page, marker)
+        self.assertContains(page, f"<title>{self.passive.display_name} (Dönüş yok, Pasif)</title>")
+        self.login(self.oi)  # başlatan, yönetici değil
+        page = self.client.get(url)
+        self.assertContains(page, '<svg class="flow-diagram"')
+        html = page.content.decode()
+        for marker in markers:
+            self.assertNotIn(marker, html)
+        self.assertNotRegex(html, r"Pasif(?! Birim)")
+        self.assertContains(page, f"<title>{self.passive.display_name}</title>")
+        self.assertContains(page, "fd-current")
+        diagram = page.context["diagram"]
+        self.assertFalse(diagram["has_unreachable"] or diagram["has_no_return"])
+        self.assertEqual(len(diagram["nodes"]), 6)
 
 
 class DashboardTests(DocumentTestCase):

@@ -102,7 +102,11 @@ def document_detail(request, pk):
         )
         context["timeline"] = services.build_timeline(document, versions, movements)
         context["diagram"] = build_flow_diagram(
-            document.flow, current_unit_id=document.current_unit_id, compact=True, prefix="fdd"
+            document.flow,
+            current_unit_id=document.current_unit_id,
+            compact=True,
+            prefix="fdd",
+            show_admin=request.user.is_admin_unit,
         )
     latest = versions[0] if versions else document.versions.select_related("created_by").order_by("-number").first()
     context["latest"] = latest

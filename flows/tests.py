@@ -582,6 +582,92 @@ class DiagramLayoutTests(TestCase):
         edges = [(1, 2), (2, 3)]
         self.assertLess(compute_layout([1, 2, 3], edges, 1, compact=True)["width"], compute_layout([1, 2, 3], edges, 1)["width"])
 
+    @staticmethod
+    def path_points(path, steps=40):
+        """SVG yolunu (M, L, Q, C; mutlak) örnekleyip nokta listesi döndürür; ayrıca düz kesimleri verir."""
+        import re
+
+        tokens = re.findall(r"[MLQC]|-?\d+(?:\.\d+)?", path)
+        points, segments, index, current = [], [], 0, None
+        while index < len(tokens):
+            command = tokens[index]
+            index += 1
+            count = {"M": 1, "L": 1, "Q": 2, "C": 3}[command]
+            coords = [(float(tokens[index + 2 * i]), float(tokens[index + 2 * i + 1])) for i in range(count)]
+            index += 2 * count
+            if command == "M":
+                current = coords[0]
+                points.append(current)
+                continue
+            for step in range(1, steps + 1):
+                t = step / steps
+                chain = [current] + coords
+                while len(chain) > 1:
+                    chain = [((1 - t) * a[0] + t * b[0], (1 - t) * a[1] + t * b[1]) for a, b in zip(chain, chain[1:])]
+                points.append(chain[0])
+            if command == "L":
+                segments.append((current, coords[0]))
+            current = coords[-1]
+        return points, segments
+
+    def inside_any_box(self, layout, point, skip=()):
+        x, y = point
+        eps = 0.6
+        for pk, box in layout["nodes"].items():
+            if pk in skip:
+                continue
+            if box["x"] + eps < x < box["x"] + box["w"] - eps and box["y"] + eps < y < box["y"] + box["h"] - eps:
+                return pk
+        return None
+
+    def test_same_layer_arcs_have_per_layer_lanes_and_clear_next_column(self):
+        from .diagram import compute_layout
+
+        for compact in (False, True):
+            # 1 -> 2..6 (katman 1); 2..6 arasında 10 aynı-katman oku; 2 -> 7 (katman 2); 7 ile 8 arasında aynı-katman oku.
+            edges = [(1, n) for n in range(2, 7)] + [(a, b) for a in range(2, 7) for b in range(a + 1, 7)]
+            edges += [(2, 7), (2, 8), (7, 8), (8, 7)]
+            layout = compute_layout(list(range(1, 9)), edges, 1, compact=compact)
+            self.assertNoOverlap(layout)
+            same = [e for e in layout["edges"] if e["kind"] == "same"]
+            by_layer = {}
+            for edge in same:
+                by_layer.setdefault(layout["nodes"][edge["from"]]["layer"], []).append(edge["lane"])
+            self.assertEqual(sorted(by_layer[1]), list(range(10)))
+            self.assertEqual(sorted(by_layer[2]), [0, 1])  # şerit numarası katman başına sıfırlanır
+            for edge in same:
+                layer = layout["nodes"][edge["from"]]["layer"]
+                nxt = [b["x"] for b in layout["nodes"].values() if b["layer"] == layer + 1]
+                points, _ = self.path_points(edge["path"])
+                limit = min(nxt) if nxt else layout["width"]
+                self.assertLess(max(x for x, _ in points), limit)
+                for point in points:
+                    self.assertIsNone(self.inside_any_box(layout, point), edge)
+
+    def test_back_edges_route_through_column_gaps_not_boxes(self):
+        from .diagram import compute_layout
+
+        # Her katmanda birkaç kutu; birden çok katman atlayan ve komşu geri dönüşler.
+        edges = [(1, 2), (1, 3), (1, 4), (2, 5), (3, 5), (4, 6), (5, 7), (6, 7), (7, 8), (7, 9)]
+        edges += [(5, 1), (6, 1), (7, 2), (8, 1), (9, 5), (7, 6), (8, 3)]
+        for compact in (False, True):
+            layout = compute_layout(list(range(1, 10)), edges, 1, compact=compact)
+            self.assertNoOverlap(layout)
+            back = [e for e in layout["edges"] if e["kind"] == "back"]
+            self.assertGreaterEqual(len(back), 5)
+            for edge in back:
+                points, segments = self.path_points(edge["path"])
+                for point in points:
+                    self.assertIsNone(self.inside_any_box(layout, point), edge)
+                # Düşey parçalar hiçbir kutunun x aralığına girmez (kutunun altından geçen şerit hariç).
+                for (x1, y1), (x2, y2) in segments:
+                    if abs(x1 - x2) < 0.01 and abs(y1 - y2) > 1:
+                        for box in layout["nodes"].values():
+                            self.assertFalse(box["x"] <= x1 <= box["x"] + box["w"], (edge, box))
+                self.assertLessEqual(max(y for _, y in points), layout["height"])
+                self.assertGreaterEqual(min(x for x, _ in points), 0)
+            self.assertEqual(layout, compute_layout(list(range(1, 10)), edges, 1, compact=compact))
+
 
 class FlowDiagramViewTests(FlowFixtureMixin, TestCase):
     def url(self):

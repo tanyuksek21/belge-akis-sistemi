@@ -85,7 +85,6 @@ else
   bilgi ".env oluşturuldu (izin: 600); SECRET_KEY ve POSTGRES_PASSWORD rastgele üretildi."
   bilgi "Başka bir makineden erişecekseniz .env içindeki ALLOWED_HOSTS değerine adresi ekleyin (README: Docker ile çalıştırma, Notlar)."
 fi
-chmod 600 .env
 
 WEB_PORT=$(sed -n 's/^WEB_PORT=//p' .env | tail -n 1 | tr -cd '0-9')
 [ -n "$WEB_PORT" ] || WEB_PORT=8000
@@ -98,11 +97,10 @@ docker compose up --build -d
 web_hazir() {
   docker compose exec -T web python manage.py migrate --check >/dev/null 2>&1 || return 1
   docker compose exec -T web python -c "
-import urllib.request, urllib.error
-try:
-    urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3)
-except urllib.error.HTTPError:
-    pass
+import http.client
+c = http.client.HTTPConnection('127.0.0.1', 8000, timeout=3)
+c.request('GET', '/')
+c.getresponse()
 " >/dev/null 2>&1
 }
 

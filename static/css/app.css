@@ -381,7 +381,7 @@ a.btn { text-decoration: none; }
 
 /* Akış şeması (satır içi SVG). Renkler tema değişkenlerinden gelir. */
 .fd-scroll { overflow-x: auto; margin: 0.5rem 0; padding: 0.5rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
-.flow-diagram { display: block; max-width: 100%; height: auto; min-width: 36rem; margin: 0 auto; font-family: inherit; }
+.flow-diagram { display: block; max-width: none; height: auto; min-width: 36rem; margin: 0 auto; font-family: inherit; }
 .fd-compact .flow-diagram { min-width: 24rem; }
 .fd-edge { fill: none; stroke: var(--muted); stroke-width: 1.6; }
 .fd-edge-back { stroke: var(--primary); stroke-dasharray: 6 4; }
