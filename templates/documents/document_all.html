@@ -17,14 +17,15 @@
       <option value="{{ value }}"{% if value == status %} selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
+    <label class="check"><input type="checkbox" name="geciken" value="1"{% if overdue_only %} checked{% endif %}> <span>Yalnızca gecikenler ({{ overdue_days }} günden uzun)</span></label>
     <button type="submit" class="btn btn-secondary">Filtrele</button>
-    {% if query or status or flow_id %}<a href="{% url 'document_all' %}">Temizle</a>{% endif %}
+    {% if query or status or flow_id or overdue_only %}<a href="{% url 'document_all' %}">Temizle</a>{% endif %}
   </form>
   {% if page.object_list %}
   <div class="table-wrap">
     <table class="table">
       <thead>
-        <tr><th>Numara</th><th>Akış</th><th>Başlatan</th><th>Şu an kimde</th><th>Versiyon</th><th>Durum</th><th>Son işlem</th></tr>
+        <tr><th>Numara</th><th>Akış</th><th>Başlatan</th><th>Şu an kimde</th><th>Versiyon</th><th>Durum</th><th>Bekleme</th><th>Son işlem</th></tr>
       </thead>
       <tbody>
         {% for document in page.object_list %}
@@ -35,6 +36,7 @@
           <td>{{ document.current_unit }}</td>
           <td>{{ document.latest_label }}</td>
           <td>{% include "documents/status_badge.html" %}</td>
+          <td>{% if document.is_active %}{{ document.waiting_duration_text }}{% if document.is_overdue %} <span class="badge badge-off">Gecikmiş</span>{% endif %}{% else %}<span class="muted">-</span>{% endif %}</td>
           <td>{{ document.updated_at|date:"d.m.Y H:i" }}</td>
         </tr>
         {% endfor %}

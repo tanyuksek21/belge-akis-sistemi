@@ -30,7 +30,7 @@ class InboxTests(TestCase):
 
 class SettingsEnvironmentTests(TestCase):
     def load_settings(self, **env):
-        base = {k: v for k, v in os.environ.items() if k not in {"DEBUG", "SECRET_KEY", "MAX_UPLOAD_MB", "SECURE_HSTS_SECONDS", "USE_HTTPS"}}
+        base = {k: v for k, v in os.environ.items() if k not in {"DEBUG", "SECRET_KEY", "MAX_UPLOAD_MB", "OVERDUE_DAYS", "SECURE_HSTS_SECONDS", "USE_HTTPS"}}
         return subprocess.run(
             [sys.executable, "-c", "import config.settings as s; print(s.MAX_UPLOAD_MB, s.TIME_ZONE)"],
             cwd=settings.BASE_DIR,
@@ -62,6 +62,27 @@ class SettingsEnvironmentTests(TestCase):
         result = self.load_settings(DEBUG="1", MAX_UPLOAD_MB="abc")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("MAX_UPLOAD_MB", result.stderr)
+
+    def test_overdue_days_defaults_and_validation(self):
+        script = "import config.settings as s; print(s.OVERDUE_DAYS)"
+        base = {k: v for k, v in os.environ.items() if k not in {"DEBUG", "SECRET_KEY", "OVERDUE_DAYS"}}
+
+        def run(**env):
+            return subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=settings.BASE_DIR,
+                env={**base, "DJANGO_SETTINGS_MODULE": "config.settings", "DEBUG": "1", **env},
+                capture_output=True,
+                text=True,
+            )
+
+        self.assertEqual(run().stdout.strip(), "3")
+        self.assertEqual(run(OVERDUE_DAYS="").stdout.strip(), "3")
+        self.assertEqual(run(OVERDUE_DAYS="7").stdout.strip(), "7")
+        for bad in ("0", "-2", "abc", "1.5"):
+            result = run(OVERDUE_DAYS=bad)
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertIn("OVERDUE_DAYS", result.stderr)
 
     def test_debug_allows_missing_secret_key(self):
         self.assertEqual(self.load_settings(DEBUG="1").returncode, 0)
@@ -109,3 +130,27 @@ Client(raise_request_exception=False).get("/boom/")
     def test_errors_reach_stderr_exactly_once(self):
         self.assertEqual(self.error_lines("0"), 1)
         self.assertEqual(self.error_lines("1"), 1)
+
+
+class ThemeTests(TestCase):
+    def test_theme_script_is_loaded_synchronously_in_head_and_button_present(self):
+        response = self.client.get(reverse("login"))
+        html = response.content.decode()
+        head = html.split("</head>")[0]
+        self.assertRegex(head, r'<script src="[^"]*theme[^"]*\.js"></script>')
+        self.assertNotIn("defer", head.split("<script")[1].split(">")[0])
+        self.assertContains(response, 'id="theme-toggle"')
+        self.assertContains(response, 'aria-pressed="false"')
+
+    def test_no_inline_scripts_or_styles(self):
+        unit = get_user_model().objects.create_user("birim", password="x-Gizli-123", display_name="Kayıt")
+        self.client.force_login(unit)
+        for url in ("/", reverse("login")):
+            html = self.client.get(url).content.decode()
+            self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)")
+            self.assertNotIn("style=", html)
+
+    def test_stylesheet_defines_both_themes(self):
+        css = (settings.BASE_DIR / "static" / "css" / "app.css").read_text(encoding="utf-8")
+        self.assertIn('[data-theme="dark"]', css)
+        self.assertIn("prefers-color-scheme: dark", css)

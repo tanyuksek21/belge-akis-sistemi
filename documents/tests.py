@@ -2,6 +2,7 @@ import hashlib
 import logging
 import shutil
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -17,6 +18,7 @@ from django.http import HttpResponse
 from django.test import Client, RequestFactory, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.log import AdminEmailHandler
 
 from accounts.forms import UnitUpdateForm
@@ -33,6 +35,7 @@ from .models import (
     reference_validator,
     version_label,
 )
+from .durations import humanize_duration
 from .storage import clean_original_name, download_name, safe_extension, stored_path
 
 Unit = get_user_model()
@@ -1434,3 +1437,320 @@ class InboxNotificationLimitTests(DocumentTestCase):
         self.assertContains(response, "60 okunmamış bildirimden en yeni 50 tanesi")
         self.assertContains(response, "bildirim 059")
         self.assertNotContains(response, "bildirim 000")
+
+
+def waiting_since(document):
+    return Document.objects.with_waiting_since().get(pk=document.pk).waiting_since
+
+
+def set_age(document, **delta):
+    """Belgenin oluşturulma ve tüm hareket zamanlarını (append-only kayıtlara dokunmadan) geriye alır."""
+    moment = timezone.now() - timedelta(**delta)
+    Document.objects.filter(pk=document.pk).update(created_at=moment)
+    last = document.movements.order_by("-id").first()
+    if last:
+        Movement.objects.filter(pk=last.pk).update(created_at=moment)
+    return moment
+
+
+class HumanizeDurationTests(TestCase):
+    def test_formats(self):
+        self.assertEqual(humanize_duration(timedelta(seconds=30)), "1 dakikadan az")
+        self.assertEqual(humanize_duration(timedelta(minutes=5)), "5 dakika")
+        self.assertEqual(humanize_duration(timedelta(hours=5, minutes=10)), "5 saat 10 dakika")
+        self.assertEqual(humanize_duration(timedelta(days=2, hours=3, minutes=9)), "2 gün 3 saat")
+        self.assertEqual(humanize_duration(timedelta(days=2)), "2 gün")
+        self.assertEqual(humanize_duration(timedelta(days=2, minutes=4)), "2 gün 4 dakika")
+
+
+class WaitingStartTests(DocumentTestCase):
+    def test_start_is_creation_time_without_movements(self):
+        document = self.new_document()
+        self.assertEqual(waiting_since(document), document.created_at)
+        services.add_revision(document, self.oi, upload(b"v1"))
+        services.sign_document(document, self.oi, password_of(self.oi))
+        self.assertEqual(waiting_since(document), document.created_at)
+
+    def test_start_follows_every_movement_kind(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        first = document.movements.latest("id")
+        self.assertEqual(waiting_since(document), first.created_at)
+        services.add_revision(document, self.sek, upload(b"v1"))
+        self.assertEqual(waiting_since(document), first.created_at)
+        self.forward(document, self.sek, self.dan)
+        second = document.movements.latest("id")
+        self.assertEqual(waiting_since(document), second.created_at)
+        services.return_document(document, self.dan, "eksik")
+        third = document.movements.latest("id")
+        self.assertEqual(waiting_since(document), third.created_at)
+        services.reassign_document(document, self.admin, self.bol, "devir")
+        fourth = document.movements.latest("id")
+        self.assertEqual(waiting_since(document), fourth.created_at)
+
+    def test_start_uses_movement_not_updated_at(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        moved = document.movements.latest("id").created_at
+        services.add_revision(document, self.sek, upload(b"v1"))
+        self.assertGreater(Document.objects.get(pk=document.pk).updated_at, moved)
+        self.assertEqual(waiting_since(document), moved)
+
+    def test_waiting_properties_ignore_completed_documents(self):
+        document = self.new_document()
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.oi)
+        services.complete_document(document, self.oi)
+        set_age(document, days=30)
+        loaded = Document.objects.with_waiting_since().get(pk=document.pk)
+        self.assertIsNone(loaded.waiting_delta)
+        self.assertFalse(loaded.is_overdue)
+        self.assertEqual(loaded.waiting_text, "")
+
+
+@override_settings(OVERDUE_DAYS=3)
+class OverdueTests(DocumentTestCase):
+    def inbox(self, unit):
+        self.login(unit)
+        return self.client.get(reverse("inbox"))
+
+    def test_threshold_both_sides_in_inbox_and_detail(self):
+        document = self.new_document(reference="GEC-1")
+        self.forward(document, self.oi, self.sek)
+        set_age(document, days=2, hours=23)
+        page = self.inbox(self.sek)
+        self.assertContains(page, "2 gündür bekliyor")
+        self.assertNotContains(page, "Gecikmiş")
+        set_age(document, days=3, hours=1)
+        page = self.inbox(self.sek)
+        self.assertContains(page, "3 gündür bekliyor")
+        self.assertContains(page, "Gecikmiş")
+        detail = self.client.get(reverse("document_detail", args=[document.pk]))
+        self.assertContains(detail, "3 gün 1 saat")
+        self.assertContains(detail, "Gecikmiş")
+
+    def test_threshold_follows_setting(self):
+        document = self.new_document(reference="GEC-2")
+        self.forward(document, self.oi, self.sek)
+        set_age(document, days=4)
+        with override_settings(OVERDUE_DAYS=5):
+            self.assertNotContains(self.inbox(self.sek), "Gecikmiş")
+        with override_settings(OVERDUE_DAYS=2):
+            self.assertContains(self.inbox(self.sek), "Gecikmiş")
+
+    def test_fresh_document_text(self):
+        document = self.new_document(reference="YENI")
+        self.forward(document, self.oi, self.sek)
+        self.assertContains(self.inbox(self.sek), "1 günden kısa süredir bekliyor")
+
+    def test_creator_waiting_without_movement_counts_from_creation(self):
+        document = self.new_document(reference="KEND")
+        set_age(document, days=5)
+        self.assertContains(self.inbox(self.oi), "Gecikmiş")
+
+    def test_completed_document_has_no_badge_or_waiting(self):
+        document = self.new_document(reference="BITTI")
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.oi)
+        services.complete_document(document, self.oi)
+        set_age(document, days=30)
+        self.login(self.admin)
+        page = self.client.get(reverse("document_all"))
+        self.assertContains(page, "BITTI")
+        self.assertNotContains(page, "Gecikmiş")
+        self.assertEqual(len(self.client.get(reverse("document_all"), {"geciken": "1"}).context["page"]), 0)
+        detail = self.client.get(reverse("document_detail", args=[document.pk]))
+        self.assertNotContains(detail, "Gecikmiş")
+        self.assertNotContains(detail, "<dt>Bekleme</dt>")
+
+    def test_overdue_filter_with_search_and_pagination(self):
+        late = []
+        for i in range(5):
+            document = self.new_document(reference=f"LATE-{i}")
+            self.forward(document, self.oi, self.sek)
+            set_age(document, days=10)
+            late.append(document)
+        fresh = self.new_document(reference="FRESH-1")
+        self.forward(fresh, self.oi, self.sek)
+        other = self.new_document(reference="OTHER-1")
+        self.forward(other, self.oi, self.sek)
+        set_age(other, days=10)
+        self.login(self.admin)
+        with mock.patch("documents.views.DOCUMENTS_PER_PAGE", 2):
+            first = self.client.get(reverse("document_all"), {"geciken": "1", "q": "LATE"})
+            self.assertEqual(first.context["page"].paginator.count, 5)
+            self.assertEqual(len(first.context["page"]), 2)
+            self.assertContains(first, "geciken=1")
+            self.assertContains(first, "page=2")
+            self.assertNotContains(first, "FRESH-1")
+            last = self.client.get(reverse("document_all"), {"geciken": "1", "q": "LATE", "page": 3})
+            self.assertEqual(len(last.context["page"]), 1)
+            everything = self.client.get(reverse("document_all"), {"geciken": "1"})
+            self.assertEqual(everything.context["page"].paginator.count, 6)
+            unfiltered = self.client.get(reverse("document_all"))
+            self.assertEqual(unfiltered.context["page"].paginator.count, 7)
+        self.assertContains(self.client.get(reverse("document_all"), {"geciken": "1"}), "checked")
+
+    def test_waiting_not_shown_to_touched_non_holder(self):
+        document = self.new_document(reference="GIZ")
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.dan)
+        set_age(document, days=9)
+        self.login(self.sek)
+        page = self.client.get(reverse("document_detail", args=[document.pk]))
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, "Gecikmiş")
+        self.assertNotContains(page, "<dt>Bekleme</dt>")
+
+    def test_all_documents_non_admin_forbidden_for_filter(self):
+        self.login(self.sek)
+        self.assertEqual(self.client.get(reverse("document_all"), {"geciken": "1"}).status_code, 403)
+
+    def test_list_query_counts_do_not_grow(self):
+        def counts():
+            result = []
+            for unit, name in ((self.sek, "inbox"), (self.admin, "document_all")):
+                self.login(unit)
+                with CaptureQueriesContext(connection) as queries:
+                    self.client.get(reverse(name))
+                result.append(len(queries))
+            return result
+
+        first = self.new_document(reference="Q0")
+        self.forward(first, self.oi, self.sek)
+        before = counts()
+        for i in range(1, 5):
+            document = self.new_document(reference=f"Q{i}")
+            self.forward(document, self.oi, self.sek)
+            set_age(document, days=i + 3)
+        self.assertEqual(before, counts())
+
+
+class TimelineTests(DocumentTestCase):
+    def build(self):
+        document = self.new_document(reference="ZC-1")
+        services.add_revision(document, self.oi, upload(b"v1"), "ek sayfa")
+        services.sign_document(document, self.oi, password_of(self.oi), note="imza notu")
+        self.forward(document, self.oi, self.sek, "sekretere not")
+        self.forward(document, self.sek, self.dan, "danışmana not")
+        services.return_document(document, self.dan, "eksik evrak")
+        services.reassign_document(document, self.admin, self.bol, "yönetici notu")
+        return Document.objects.get(pk=document.pk)
+
+    def stamp(self, document, offsets):
+        """offsets: önce versiyonlar (numara sırası), sonra hareketler (id sırası) için gün cinsinden zamanlar."""
+        base = timezone.now() - timedelta(days=30)
+        versions = list(document.versions.order_by("number"))
+        moves = list(document.movements.order_by("id"))
+        for obj, model, offset in zip(versions + moves, [DocumentVersion] * len(versions) + [Movement] * len(moves), offsets):
+            model.objects.filter(pk=obj.pk).update(created_at=base + offset)
+        return base
+
+    def test_order_and_content(self):
+        document = self.build()
+        base = self.stamp(
+            document,
+            [
+                timedelta(0),
+                timedelta(hours=1),
+                timedelta(hours=2),
+                timedelta(hours=2),  # imza ile gönderim aynı anda
+                timedelta(days=2, hours=5),
+                timedelta(days=3),
+                timedelta(days=4),
+            ],
+        )
+        versions = list(document.versions.select_related("created_by").order_by("-number"))
+        moves = list(document.movements.select_related("from_unit", "to_unit", "version", "actor").order_by("id"))
+        now = base + timedelta(days=6)
+        timeline = services.build_timeline(document, versions, moves, now=now)
+        self.assertEqual(
+            [event["kind"] for event in timeline],
+            ["UPLOAD", "REVISION", "SIGN", "FORWARD", "FORWARD", "RETURN", "REASSIGN"],
+        )
+        upload_event, revision, sign, forward, forward2, back, reassign = timeline
+        self.assertEqual(upload_event["version"], "A")
+        self.assertEqual((revision["version"], revision["note"], revision["version_number"]), ("A1", "ek sayfa", 1))
+        self.assertEqual((sign["version"], sign["note"], sign["actor"]), ("A2", "imza notu", self.oi))
+        self.assertEqual((forward["from_unit"], forward["to_unit"], forward["note"]), (self.oi, self.sek, "sekretere not"))
+        self.assertEqual(reassign["actor"], self.admin)
+        self.assertEqual(reassign["stay"], "2 gün")
+        self.assertTrue(reassign["stay_open"])
+        self.assertEqual(upload_event["stay"], "2 saat")
+        self.assertEqual(upload_event["stay_unit"], self.oi)
+        self.assertEqual(forward["stay"], "2 gün 3 saat")
+        self.assertEqual(forward["stay_unit"], self.sek)
+        self.assertFalse(forward["stay_open"])
+        self.assertEqual(back["stay"], "1 gün")
+
+    def test_same_instant_orders_version_before_movement(self):
+        document = self.build()
+        self.stamp(document, [timedelta(0)] * 7)
+        versions = list(document.versions.select_related("created_by"))
+        moves = list(document.movements.select_related("from_unit", "to_unit", "version", "actor").order_by("id"))
+        first = services.build_timeline(document, versions, moves)
+        second = services.build_timeline(document, list(reversed(versions)), moves)
+        self.assertEqual([e["kind"] for e in first], [e["kind"] for e in second])
+        self.assertEqual([e["kind"] for e in first][:4], ["UPLOAD", "REVISION", "SIGN", "FORWARD"])
+
+    def test_completion_closes_last_stay(self):
+        document = self.new_document(reference="ZC-2")
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.oi)
+        services.complete_document(document, self.oi)
+        document = Document.objects.get(pk=document.pk)
+        versions = list(document.versions.select_related("created_by"))
+        moves = list(document.movements.select_related("from_unit", "to_unit", "version", "actor").order_by("id"))
+        timeline = services.build_timeline(document, versions, moves, now=timezone.now() + timedelta(days=50))
+        self.assertEqual(timeline[-1]["kind"], "COMPLETE")
+        self.assertFalse(timeline[-2]["stay_open"])
+        self.assertEqual(timeline[-2]["stay"], "1 dakikadan az")
+
+    def test_page_shows_timeline_to_history_viewers_with_download_links(self):
+        document = self.build()
+        url = reverse("document_detail", args=[document.pk])
+        for unit in (self.admin, self.oi):
+            self.login(unit)
+            page = self.client.get(url)
+            self.assertContains(page, "zaman çizelgesi")
+            for text in ("ek sayfa", "imza notu", "sekretere not", "eksik evrak", "yönetici notu",
+                         "aktaran yönetici: Yönetici", "Belge açıldı", "Yönetici aktarımı", "(şu an burada)"):
+                self.assertContains(page, text)
+            self.assertContains(page, reverse("document_version_download", args=[document.pk, 1]))
+            self.assertEqual(self.client.get(reverse("document_version_download", args=[document.pk, 1])).status_code, 200)
+
+    def test_unauthorised_units_do_not_get_timeline_or_old_notes(self):
+        document = self.build()
+        url = reverse("document_detail", args=[document.pk])
+        self.login(self.bol)  # elinde tutan
+        page = self.client.get(url)
+        self.assertContains(page, "Son hareket")
+        self.assertContains(page, "yönetici notu")
+        for hidden in ("zaman çizelgesi", "sekretere not", "danışmana not", "eksik evrak", "ek sayfa",
+                       "dosyasını indir"):
+            self.assertNotContains(page, hidden)
+        self.login(self.sek)  # dokunmuş ama elinde değil
+        page = self.client.get(url)
+        for hidden in ("zaman çizelgesi", "Son hareket", "sekretere not", "danışmana not", "dosyasını indir"):
+            self.assertNotContains(page, hidden)
+        self.login(self.out)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_query_count_does_not_grow_with_events(self):
+        document = self.new_document(reference="ZC-3")
+        self.login(self.admin)
+        url = reverse("document_detail", args=[document.pk])
+
+        def count():
+            with CaptureQueriesContext(connection) as queries:
+                self.assertEqual(self.client.get(url).status_code, 200)
+            return len(queries)
+
+        few = count()
+        for i in range(4):
+            services.add_revision(document, self.oi, upload(f"r{i}".encode()))
+        self.forward(document, self.oi, self.sek)
+        for i in range(3):
+            self.forward(document, self.sek, self.oi)
+            self.forward(document, self.oi, self.sek)
+        self.assertEqual(few, count())

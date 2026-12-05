@@ -1,7 +1,13 @@
+from datetime import timedelta
+
 from django.conf import settings
 from django.core.validators import RegexValidator
 from django.db import models
-from django.db.models import OuterRef, Subquery
+from django.db.models import DateTimeField, F, OuterRef, Subquery
+from django.db.models.functions import Coalesce
+from django.utils import timezone
+
+from .durations import humanize_duration
 
 from .storage import STORED_PATH_MAX_LENGTH, stored_path
 
@@ -43,6 +49,22 @@ class DocumentQuerySet(models.QuerySet):
     def with_latest_number(self):
         latest = DocumentVersion.objects.filter(document=OuterRef("pk")).order_by("-number")
         return self.annotate(latest_number=Subquery(latest.values("number")[:1]))
+
+    def with_waiting_since(self):
+        """Belgenin şu anki birimde bekleme başlangıcı: son hareketin zamanı, hareket yoksa oluşturulma zamanı."""
+        last_move = Movement.objects.filter(document=OuterRef("pk")).order_by("-id")
+        return self.annotate(
+            waiting_since=Coalesce(
+                Subquery(last_move.values("created_at")[:1]),
+                F("created_at"),
+                output_field=DateTimeField(),
+            )
+        )
+
+    def overdue(self):
+        """Dolaşımdaki ve bekleme süresi OVERDUE_DAYS eşiğini aşmış belgeler (with_waiting_since gerekir)."""
+        limit = timezone.now() - timedelta(days=settings.OVERDUE_DAYS)
+        return self.filter(status=Document.Status.ACTIVE, waiting_since__lt=limit)
 
 
 class Document(models.Model):
@@ -94,6 +116,33 @@ class Document(models.Model):
     @property
     def is_active(self):
         return self.status == self.Status.ACTIVE
+
+    @property
+    def waiting_delta(self):
+        """Şu anki birimde geçen süre; yalnızca dolaşımdaki ve with_waiting_since ile yüklenmiş belgede."""
+        since = getattr(self, "waiting_since", None)
+        if since is None or not self.is_active:
+            return None
+        return max(timezone.now() - since, timedelta(0))
+
+    @property
+    def is_overdue(self):
+        delta = self.waiting_delta
+        return delta is not None and delta > timedelta(days=settings.OVERDUE_DAYS)
+
+    @property
+    def waiting_duration_text(self):
+        delta = self.waiting_delta
+        return "" if delta is None else humanize_duration(delta)
+
+    @property
+    def waiting_text(self):
+        delta = self.waiting_delta
+        if delta is None:
+            return ""
+        if delta.days >= 1:
+            return f"{delta.days} gündür bekliyor"
+        return "1 günden kısa süredir bekliyor"
 
 
 class DocumentVersion(AppendOnlyModel):

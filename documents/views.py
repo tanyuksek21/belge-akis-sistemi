@@ -1,5 +1,6 @@
 import logging
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
@@ -65,7 +66,9 @@ def document_create(request):
 
 def _visible_document(request, pk):
     document = get_object_or_404(
-        Document.objects.select_related("flow", "created_by", "current_unit").with_latest_number(),
+        Document.objects.select_related("flow", "created_by", "current_unit")
+        .with_latest_number()
+        .with_waiting_since(),
         pk=pk,
     )
     unit = request.user
@@ -85,9 +88,10 @@ def document_detail(request, pk):
     if history:
         versions = list(document.versions.select_related("created_by").order_by("-number"))
         context["versions"] = versions
-        context["movements"] = document.movements.select_related(
-            "from_unit", "to_unit", "version", "actor"
-        ).order_by("id")
+        movements = list(
+            document.movements.select_related("from_unit", "to_unit", "version", "actor").order_by("id")
+        )
+        context["timeline"] = services.build_timeline(document, versions, movements)
     latest = versions[0] if versions else document.versions.select_related("created_by").order_by("-number").first()
     context["latest"] = latest
     if holds:
@@ -95,6 +99,7 @@ def document_detail(request, pk):
             document.movements.select_related("from_unit").order_by("-id").first()
         )
     context["is_admin"] = unit.is_admin_unit
+    context["show_waiting"] = (holds or history) and document.is_active
     can_act = holds and document.is_active
     context["can_act"] = can_act
     if can_act:
@@ -291,6 +296,7 @@ def document_all(request):
     documents = (
         Document.objects.select_related("flow", "current_unit", "created_by")
         .with_latest_number()
+        .with_waiting_since()
         .order_by("-updated_at", "-id")
     )
     query = request.GET.get("q", "").strip()
@@ -306,6 +312,9 @@ def document_all(request):
         documents = documents.filter(flow_id=int(flow_id))
     else:
         flow_id = ""
+    overdue_only = request.GET.get("geciken") == "1"
+    if overdue_only:
+        documents = documents.overdue()
     page = Paginator(documents, DOCUMENTS_PER_PAGE).get_page(request.GET.get("page"))
     return render(
         request,
@@ -315,6 +324,8 @@ def document_all(request):
             "query": query,
             "status": status,
             "flow_id": flow_id,
+            "overdue_only": overdue_only,
+            "overdue_days": settings.OVERDUE_DAYS,
             "statuses": Document.Status.choices,
             "flows": Flow.objects.only("id", "name"),
             "filter_params": _paged_params(request),

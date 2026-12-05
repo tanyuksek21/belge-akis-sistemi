@@ -13,6 +13,7 @@ def inbox(request):
         Document.objects.filter(current_unit=unit, status=Document.Status.ACTIVE)
         .select_related("flow")
         .with_latest_number()
+        .with_waiting_since()
         .order_by("-updated_at", "-id")
     )
     received = {}

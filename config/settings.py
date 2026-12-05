@@ -148,6 +148,9 @@ MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT") or BASE_DIR / "media")
 
 MAX_UPLOAD_MB = env_int("MAX_UPLOAD_MB", 25)
 SIGN_MAX_FAILURES = env_int("SIGN_MAX_FAILURES", 5)
+OVERDUE_DAYS = env_int("OVERDUE_DAYS", 3)
+if OVERDUE_DAYS < 1:
+    raise ImproperlyConfigured(f"OVERDUE_DAYS ortam değişkeni pozitif bir tam sayı olmalı (verilen: {OVERDUE_DAYS}).")
 
 LOGGING = {
     "version": 1,

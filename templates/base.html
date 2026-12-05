@@ -6,6 +6,7 @@
   <title>{% block title %}Belge Akış Sistemi{% endblock %}</title>
   {% if brand_favicon %}<link rel="icon" href="{% static brand_favicon %}">{% endif %}
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  <script src="{% static 'js/theme.js' %}"></script>
 </head>
 <body>
   <header class="topbar">
@@ -28,6 +29,7 @@
       {% endif %}
     </nav>
     <div class="user-box">
+      <button type="button" class="btn btn-secondary btn-small theme-toggle" id="theme-toggle" aria-pressed="false" aria-label="Koyu tema" title="Koyu temayı aç/kapat" hidden>Koyu tema</button>
       <span class="user-name">{{ user }}</span>
       <a class="nav-link{% if current == "password_change" %} active{% endif %}" href="{% url 'password_change' %}">Şifre değiştir</a>
       <form method="post" action="{% url 'logout' %}">
@@ -36,6 +38,10 @@
       </form>
     </div>
     {% endwith %}
+    {% else %}
+    <div class="user-box">
+      <button type="button" class="btn btn-secondary btn-small theme-toggle" id="theme-toggle" aria-pressed="false" aria-label="Koyu tema" title="Koyu temayı aç/kapat" hidden>Koyu tema</button>
+    </div>
     {% endif %}
   </header>
 

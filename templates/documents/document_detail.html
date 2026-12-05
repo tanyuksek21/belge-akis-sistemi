@@ -11,6 +11,7 @@
     {% if document.title %}<dt>Açıklama</dt><dd>{{ document.title }}</dd>{% endif %}
     <dt>Durum</dt><dd>{% include "documents/status_badge.html" %}</dd>
     <dt>Şu an kimde</dt><dd>{{ document.current_unit }}</dd>
+    {% if show_waiting %}<dt>Bekleme</dt><dd>{{ document.waiting_duration_text }}{% if document.is_overdue %} <span class="badge badge-off">Gecikmiş</span>{% endif %}</dd>{% endif %}
     <dt>Başlatan</dt><dd>{{ document.created_by }}, {{ document.created_at|date:"d.m.Y H:i" }}</dd>
     <dt>Son versiyon</dt><dd>{{ document.latest_label }}{% if latest %}, {{ latest.created_by }}, {{ latest.created_at|date:"d.m.Y H:i" }}{% endif %}</dd>
     {% if document.completed_at %}<dt>Tamamlanma</dt><dd>{{ document.completed_at|date:"d.m.Y H:i" }}</dd>{% endif %}
@@ -151,22 +152,20 @@
 </section>
 
 <section class="card">
-  <h2>Hareketler</h2>
-  {% if movements %}
+  <h2>Hareketler: zaman çizelgesi</h2>
   <ol class="timeline">
-    {% for movement in movements %}
-    <li>
-      <div><strong>{{ movement.from_unit }}</strong> → <strong>{{ movement.to_unit }}</strong>
-        <span class="badge {% if movement.kind == 'RETURN' %}badge-off{% elif movement.kind == 'REASSIGN' %}badge-on{% else %}badge-info{% endif %}">{{ movement.get_kind_display }}</span>
-        <span class="badge">{{ movement.version.label }}</span></div>
-      <div class="muted small">{{ movement.created_at|date:"d.m.Y H:i" }}{% if movement.kind == 'REASSIGN' and movement.actor %}, aktaran yönetici: {{ movement.actor }}{% endif %}</div>
-      {% if movement.note %}<div>{{ movement.note }}</div>{% endif %}
+    {% for event in timeline %}
+    <li class="tl-item tl-{{ event.css }}">
+      <span class="tl-marker" aria-hidden="true">{{ event.icon }}</span>
+      <div class="tl-head"><strong>{{ event.label }}</strong>{% if event.version %} <span class="badge">{{ event.version }}</span>{% endif %}</div>
+      <div class="muted small">{{ event.at|date:"d.m.Y H:i" }}{% if event.kind == 'REASSIGN' and event.actor %}, aktaran yönetici: {{ event.actor }}{% elif event.actor %}, {{ event.actor }}{% endif %}</div>
+      {% if event.to_unit %}<div><strong>{{ event.from_unit }}</strong> → <strong>{{ event.to_unit }}</strong></div>{% endif %}
+      {% if event.note %}<div>{{ event.note }}</div>{% endif %}
+      {% if event.stay %}<div class="small tl-stay">{{ event.stay_unit }} biriminde {{ event.stay }}{% if event.stay_open %} (şu an burada){% else %} kaldı{% endif %}</div>{% endif %}
+      {% if event.version_number is not None %}<div class="small"><a href="{% url 'document_version_download' document.pk event.version_number %}">{{ event.version }} dosyasını indir</a></div>{% endif %}
     </li>
     {% endfor %}
   </ol>
-  {% else %}
-  <p class="muted">Belge henüz gönderilmedi.</p>
-  {% endif %}
 </section>
 {% endif %}
 {% endblock %}

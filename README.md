@@ -8,11 +8,11 @@ Girne Amerikan Üniversitesi (GAU) için okul belgelerinin (ör. diploma başvur
 
 | Adres | Açıklama | Kimler |
 |---|---|---|
-| `/` | Gelen Kutusu: birimde bekleyen belgeler ve okunmamış bildirimler | giriş yapmış herkes |
+| `/` | Gelen Kutusu: birimde bekleyen belgeler (bekleme süresi, geciken belgede "Gecikmiş" rozeti) ve okunmamış bildirimler | giriş yapmış herkes |
 | `/belgeler/yeni/` | Yeni belge (akış, numara, dosya) | akışın başlangıç birimi |
-| `/belgeler/<id>/` | Belge sayfası: özet, son hareket, indirme, işlemler, geçmiş, yönetici aktarımı | ilgili birimler (aşağıya bakın) |
+| `/belgeler/<id>/` | Belge sayfası: özet (bekleme süresi dahil), son hareket, indirme, işlemler, versiyonlar, zaman çizelgesi, yönetici aktarımı | ilgili birimler (aşağıya bakın) |
 | `/belgeler/gonderilenler/` | Başlattığım veya üzerimden geçen belgeler | giriş yapmış herkes |
-| `/belgeler/tumu/` | Tüm belgeler (numara araması, akış ve durum filtresi) | yönetici |
+| `/belgeler/tumu/` | Tüm belgeler (numara araması, akış ve durum filtresi, bekleme süresi sütunu, "yalnızca gecikenler" filtresi) | yönetici |
 | `/sifre/` | Kendi şifresini değiştirme | giriş yapmış herkes |
 | `/birimler/` | Birim listesi (tür filtresi, arama, sayfalama); yeni birim, düzenleme, pasife alma, şifre belirleme, izsiz birimi silme (`/birimler/<id>/sil/`) | yönetici |
 | `/akislar/` | Akış listesi; yeni akış, düzenleme, silme | yönetici |
@@ -33,6 +33,8 @@ Sistem dosyanın içeriğini okumaz; yalnızca saklar ve taşır. Her dosya tür
 - **Yönetici aktarımı:** Yönetici, `Dolaşımda` bir belgeyi belge sayfasındaki "Belgeyi başka birime aktar" bölümünden, akışın katılımcısı olan aktif ve mevcut sahibinden farklı bir birime, akış seçeneklerinden bağımsız olarak aktarır. Not zorunludur. Hareket "Yönetici aktarımı" olarak kaydedilir (önceki sahip, yeni sahip ve işlemi yapan yönetici saklanır) ve yeni sahibe bildirim gider.
 - **Takılan belgeler:** Elinde `Dolaşımda` belge bulunan ya da başlattığı belgelerden `Dolaşımda` olan birim pasife alınamaz (birim düzenleme ekranında ve Django yönetim panelinde; hata iletisi iki sayıyı ayrı gösterir); önce belgeler gönderilmeli, aktarılmalı ya da tamamlanmalıdır. Denetim kayıt anında birim satırı kilitlenerek yinelenir; gönderme, iade ve aktarımda da hedef birimin aktifliği kilit altında doğrulanır. Akış geçişleri sayfası, başlangıç birimine geri dönüş yolu olmayan birimler için uyarı verir (kaydetmeyi engellemez).
 - **Kim neyi görür:** Elinde tutan birim belge sayfasını, son versiyonu ve "Son hareket" kutusunu görür: kimden geldiği, türü (gönderim, iade, aktarım), tarihi ve notu ile son versiyonun işlemi, yapan birim ve notu. Daha önce dokunmuş ama elinde tutmayan birim "Gönderilenler" listesinde belgenin kimde olduğunu görür; belge sayfasında yalnızca özeti görür (dosya yoktur, indiremez). Eski versiyonlar ve hareketlerin tamamı (eski versiyonları indirme dahil) yalnızca yöneticiye ve belgeyi başlatan birime açıktır. İlgisiz birim için belge yoktur (404).
+- **Zaman çizelgesi:** Belge sayfasında, tam geçmişi görebilenlere (yönetici ve belgeyi başlatan birim) versiyon ve hareket kayıtları tek, zaman sıralı dikey çizelgede gösterilir: belge açıldı, yeni versiyon, imza, gönderim, iade, yönetici aktarımı, tamamlama; her olayda tarih, yapan birim, kimden → kime, versiyon, not ve (versiyon olaylarında) eski versiyonu indirme bağlantısı vardır. Belgenin bir birimde başladığı olaylarda o birimde ne kadar kaldığı yazılır ("2 gün 3 saat"; son aralık için "şu an burada"). Aynı ana düşen kayıtlarda sıra sabittir: önce versiyon, sonra hareket, en sonda tamamlama. Elinde tutan ama tam geçmişe yetkisi olmayan birim yalnızca "Son hareket" kutusunu görür.
+- **Bekleme süresi ve gecikme:** Dolaşımdaki belgenin bekleme başlangıcı, son hareketinin (gönderim, iade, aktarım) zamanıdır; hareket yoksa oluşturulma zamanıdır (yeni versiyon ve imza süreyi sıfırlamaz). Değer veritabanı sorgusunda hesaplanır, ayrı alan tutulmaz. Süre `OVERDUE_DAYS` günü (varsayılan 3) aşarsa belge "Gecikmiş" sayılır. Gelen Kutusu'nda "X gündür bekliyor" ve rozet, Tüm Belgeler'de bekleme sütunu ve `geciken=1` filtresi (diğer filtre, arama ve sayfalamayla birlikte çalışır) vardır; belge sayfası özetindeki bekleme süresi yalnızca elinde tutan birime ve tam geçmişi görenlere gösterilir. Tamamlanan belgede bekleme süresi ve rozet gösterilmez. Süreler `Asia/Famagusta` saat diliminde, zaman damgalı (aware) değerlerle hesaplanır.
 - **Dosya saklama:** Dosyalar `MEDIA_ROOT/documents/<belge_id>/<numara>_<versiyon>_<12 haneli rastgele ek><uzantı>` adıyla saklanır (ör. `documents/12/20201234_A1_3f9c0a7b21de.pdf`); numara doğrulanmış karakterlerden oluşur, kullanıcının verdiği dosya adı yalnızca veritabanında tutulur. Dosyalar `MEDIA_URL` üzerinden sunulmaz; yalnızca yetki denetimli indirme adresinden, `<numara>_<akış-adı>_<versiyon>.<uzantı>` adıyla ve her zaman `application/octet-stream` olarak iner. `MEDIA_ROOT` yedeklenmelidir.
 - **Boyut sınırı:** `MAX_UPLOAD_MB` (varsayılan 25). Boş dosya reddedilir. Ayrıca bildirilen istek boyutu `MAX_UPLOAD_MB + 1` MB'ı aşan istekler (girişsiz olanlar dahil) gövde okunmadan 413 ile reddedilir; geçersiz `Content-Length` 400 döner. Ters vekil (nginx vb.) kullanılıyorsa onun gövde sınırı da buna uygun olmalıdır.
 
@@ -40,6 +42,7 @@ Birimler genel olarak silinmez, pasife alınır. Yalnızca yanlışlıkla açıl
 
 ## Tasarım notları
 
+- Karanlık mod: varsayılan olarak tarayıcının sistem tercihi (`prefers-color-scheme`) uygulanır; üst menüdeki "Koyu tema" düğmesiyle (giriş sayfasında da vardır) seçim değiştirilir ve tarayıcıda (`localStorage`) saklanır, sistem tercihini ezer. Tema, `<head>` içinde eşzamanlı yüklenen küçük `static/js/theme.js` ile gövde çizilmeden uygulanır (yanıp sönme olmaz); betik kapalıyken site sistem tercihine göre görünür, düğme gizlenir. Renkler `static/css/app.css` başındaki CSS değişkenlerindedir. Django yönetim paneli (`/admin/`) bu temanın dışındadır.
 - Sistem dosya içeriğini okumadığı için, dosya yüklenmeden atılan imza aynı dosyanın yeni versiyon olarak kaydıdır; dosyanın kendisi imzalı hale gelmez. Kimin, ne zaman onayladığı versiyon kaydında (işlemi yapan birim, tarih, not) tutulur.
 - İmza şifresi birimin giriş şifresidir; ayrı bir imza anahtarı ya da sertifika yoktur.
 - Yerelde SQLite `IMMEDIATE` işlem kipiyle çalışır; eşzamanlı iki işlemde ikincisi "database is locked" hatası yerine kural hatası alır.
@@ -98,6 +101,20 @@ DEBUG=1 python manage.py test
 ```
 
 ## Docker ile çalıştırma
+
+### Hızlı kurulum
+
+Docker ve Docker Compose kuruluysa (kurulum komutu aşağıda) tek komut yeter:
+
+```sh
+git clone https://github.com/tanyuksek21/belge-akis-sistemi.git
+cd belge-akis-sistemi
+./kur.sh
+```
+
+`kur.sh` sırasıyla: Docker'ı denetler; `.env` yoksa `.env.example`'dan oluşturup rastgele `SECRET_KEY` ve `POSTGRES_PASSWORD` yazar (izin 600; `.env` varsa dokunmaz); `docker compose up --build -d` çalıştırır; web hazır olana kadar bekler (zaman aşımında web günlüğünün son 50 satırını gösterip hata koduyla çıkar); örnek veriyi (`seed_demo`) yükler ve adresi (`http://localhost:<WEB_PORT>`) yazar. Örnek birimlerin rastgele şifreleri yalnızca ilk çalıştırmada ve bir kez ekrana yazılır; betik yeniden çalıştırılabilir, var olan hesapların şifresini yazmaz. Örnek veri istenmiyorsa `./kur.sh --ornek-veri-yok` (sonra `createsuperuser` ile yönetici oluşturun). Başka makineden erişim için `.env` içindeki `ALLOWED_HOSTS` değerini düzenleyin (aşağıdaki Notlar).
+
+### Elle kurulum
 
 Bu yol Ubuntu 26.04 LTS üzerinde Docker 29.1 ve Docker Compose 2.40 ile denenmiştir. Docker kurulu değilse (Ubuntu/Debian):
 
@@ -169,6 +186,7 @@ Uygulama varsayılan olarak 8000 portunda yayınlanır. Veritabanı ve yüklenen
 | `MEDIA_ROOT` | Yüklenen dosyaların klasörü. | `./media` |
 | `SIGN_MAX_FAILURES` | Oturum kapatılmadan önce izin verilen art arda yanlış şifre sayısı (imza ve şifre değiştirme için birim başına ortak sayılır; başarılı girişte sıfırlanır). | `5` |
 | `MAX_UPLOAD_MB` | Yüklenebilecek en büyük dosya boyutu (MB). Boş bırakılırsa varsayılan; tam sayı değilse başlangıçta hata verir. | `25` |
+| `OVERDUE_DAYS` | Dolaşımdaki belgenin kaç günden uzun beklediğinde "Gecikmiş" sayılacağı. Pozitif tam sayı olmalı; değilse başlangıçta hata verir. | `3` |
 | `DEMO_PASSWORD` / `DEMO_ADMIN_PASSWORD` | Yalnızca `seed_demo`: örnek birimlerin / `yonetici` hesabının şifresi. | rastgele |
 | `WEB_PORT` | Yalnızca docker compose: ana makinede yayınlanan port. | `8000` |
 

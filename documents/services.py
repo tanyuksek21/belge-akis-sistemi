@@ -1,4 +1,5 @@
 import hashlib
+from datetime import timedelta
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -20,6 +21,7 @@ from .models import (
     Notification,
     reference_validator,
 )
+from .durations import humanize_duration
 from .storage import clean_original_name
 
 NOTE_MAX_LENGTH = 500
@@ -371,3 +373,91 @@ def has_touched(document, unit):
         document.movements.filter(from_unit_id=unit.pk).exists()
         or document.movements.filter(to_unit_id=unit.pk).exists()
     )
+
+
+TIMELINE_EVENTS = {
+    DocumentVersion.Action.UPLOAD: ("Belge açıldı", "＋"),
+    DocumentVersion.Action.REVISION: ("Yeni versiyon", "↑"),
+    DocumentVersion.Action.SIGN: ("İmzalandı", "✎"),
+    Movement.Kind.FORWARD: ("Gönderim", "→"),
+    Movement.Kind.RETURN: ("İade", "↩"),
+    Movement.Kind.REASSIGN: ("Yönetici aktarımı", "⇄"),
+    "COMPLETE": ("Tamamlandı", "✓"),
+}
+
+
+def build_timeline(document, versions, movements, now=None):
+    """Versiyon ve hareket kayıtlarını tek, zaman sıralı listede birleştirir.
+
+    Aynı ana düşenlerde sıra kararlıdır: önce versiyon (numara sırası), sonra hareket (kayıt sırası),
+    en sonda tamamlama. Belgenin bir birimde başladığı olaylara (açılış ve her hareket) o birimde
+    bir sonraki harekete, tamamlamaya ya da şu ana kadar geçen süre eklenir. Sorgu yapmaz.
+    """
+    now = now or timezone.now()
+    events = []
+
+    def add(kind, at, order, seq, **extra):
+        label, icon = TIMELINE_EVENTS[kind]
+        events.append(
+            {
+                "kind": kind,
+                "css": kind.lower(),
+                "label": label,
+                "icon": icon,
+                "at": at,
+                "order": order,
+                "seq": seq,
+                "actor": None,
+                "from_unit": None,
+                "to_unit": None,
+                "version": "",
+                "version_number": None,
+                "note": "",
+                "stay": "",
+                "stay_unit": None,
+                "stay_open": False,
+                **extra,
+            }
+        )
+
+    for version in versions:
+        add(
+            version.action,
+            version.created_at,
+            0,
+            version.number,
+            actor=version.created_by,
+            version=version.label,
+            version_number=version.number,
+            note=version.note,
+        )
+    for movement in movements:
+        add(
+            movement.kind,
+            movement.created_at,
+            1,
+            movement.pk,
+            actor=movement.actor or movement.from_unit,
+            from_unit=movement.from_unit,
+            to_unit=movement.to_unit,
+            version=movement.version.label,
+            note=movement.note,
+        )
+    if document.completed_at:
+        add("COMPLETE", document.completed_at, 2, 0, actor=document.created_by)
+    events.sort(key=lambda event: (event["at"], event["order"], event["seq"]))
+
+    # Bekleme aralıkları: açılış -> ilk hareket, her hareket -> sonraki hareket / tamamlama / şimdi.
+    holds = [event for event in events if event["kind"] == DocumentVersion.Action.UPLOAD]
+    holds += [event for event in events if event["order"] == 1]
+    holds.sort(key=lambda event: (event["at"], event["order"], event["seq"]))
+    closed = document.completed_at
+    for index, event in enumerate(holds):
+        if index + 1 < len(holds):
+            end = holds[index + 1]["at"]
+        else:
+            end = closed or now
+            event["stay_open"] = closed is None
+        event["stay"] = humanize_duration(max(end - event["at"], timedelta(0)))
+        event["stay_unit"] = event["to_unit"] or document.created_by
+    return events

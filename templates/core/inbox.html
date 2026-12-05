@@ -7,7 +7,7 @@
   <div class="table-wrap">
     <table class="table">
       <thead>
-        <tr><th>Numara</th><th>Akış</th><th>Versiyon</th><th>Kimden</th><th>Ne zaman</th></tr>
+        <tr><th>Numara</th><th>Akış</th><th>Versiyon</th><th>Kimden</th><th>Ne zaman</th><th>Bekleme</th></tr>
       </thead>
       <tbody>
         {% for document in documents %}
@@ -17,6 +17,7 @@
           <td>{{ document.latest_label }}</td>
           <td>{% if document.received_from %}{{ document.received_from }}{% if document.arrival_kind == "RETURN" %} <span class="badge">iade</span>{% elif document.arrival_kind == "REASSIGN" %} <span class="badge">yönetici aktarımı{% if document.arrival_actor %}: {{ document.arrival_actor }}{% endif %}</span>{% endif %}{% else %}<span class="muted">Siz başlattınız</span>{% endif %}</td>
           <td>{{ document.received_at|date:"d.m.Y H:i" }}</td>
+          <td>{{ document.waiting_text }}{% if document.is_overdue %} <span class="badge badge-off">Gecikmiş</span>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
