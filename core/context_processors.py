@@ -3,7 +3,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.staticfiles import finders
 from django.db.models import Count, Exists, OuterRef, Subquery
 
-from documents.models import Notification
+from documents.models import Document, Notification
 from flows.models import Flow
 
 
@@ -35,11 +35,13 @@ def navigation(request):
                 .values("total")
             ),
             starts_flows=Exists(Flow.objects.filter(start_unit=OuterRef("pk"), is_active=True)),
+            started_documents=Exists(Document.objects.filter(created_by=OuterRef("pk"))),
         )
-        .values("unread", "starts_flows")
+        .values("unread", "starts_flows", "started_documents")
         .first()
     )
     return {
         "unread_notification_count": (row["unread"] or 0) if row else 0,
         "can_start_documents": bool(row and row["starts_flows"]),
+        "can_track_documents": bool(row and (row["starts_flows"] or row["started_documents"])),
     }

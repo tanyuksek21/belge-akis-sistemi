@@ -1,4 +1,5 @@
 import logging
+from collections import defaultdict
 
 from django.conf import settings
 from django.contrib import messages
@@ -6,16 +7,22 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.core.exceptions import PermissionDenied
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponse
+from django.utils import timezone
+from django.utils.http import content_disposition_header
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.debug import sensitive_post_parameters
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from accounts.permissions import admin_required
 from accounts.security import register_password_failure, reset_password_failures
+from flows.diagram import build_flow_diagram
 from flows.models import Flow
 
-from . import services
+from accounts.models import Unit
+
+from . import exports, services
 from .forms import (
     DocumentCreateForm,
     ForwardForm,
@@ -30,6 +37,8 @@ from .storage import download_name
 logger = logging.getLogger(__name__)
 
 DOCUMENTS_PER_PAGE = 25
+EXPORT_MAX_ROWS = 5000
+TRACK_STEPS_SHOWN = 7
 MAX_ID_DIGITS = 18
 
 
@@ -92,6 +101,9 @@ def document_detail(request, pk):
             document.movements.select_related("from_unit", "to_unit", "version", "actor").order_by("id")
         )
         context["timeline"] = services.build_timeline(document, versions, movements)
+        context["diagram"] = build_flow_diagram(
+            document.flow, current_unit_id=document.current_unit_id, compact=True, prefix="fdd"
+        )
     latest = versions[0] if versions else document.versions.select_related("created_by").order_by("-number").first()
     context["latest"] = latest
     if holds:
@@ -291,8 +303,8 @@ def document_sent(request):
     )
 
 
-@admin_required
-def document_all(request):
+def _filtered_documents(request):
+    """Tüm Belgeler süzgeçleri; liste ve Excel dışa aktarma aynı kuralı kullanır."""
     documents = (
         Document.objects.select_related("flow", "current_unit", "created_by")
         .with_latest_number()
@@ -302,6 +314,7 @@ def document_all(request):
     query = request.GET.get("q", "").strip()
     status = request.GET.get("durum", "")
     flow_id = request.GET.get("akis", "")
+    unit_id = request.GET.get("birim", "")
     if query:
         documents = documents.filter(reference__icontains=query)
     if status in Document.Status.values:
@@ -312,22 +325,158 @@ def document_all(request):
         documents = documents.filter(flow_id=int(flow_id))
     else:
         flow_id = ""
+    if unit_id.isascii() and unit_id.isdigit() and len(unit_id) <= MAX_ID_DIGITS:
+        documents = documents.filter(current_unit_id=int(unit_id))
+    else:
+        unit_id = ""
     overdue_only = request.GET.get("geciken") == "1"
     if overdue_only:
         documents = documents.overdue()
+    state = {
+        "query": query,
+        "status": status,
+        "flow_id": flow_id,
+        "unit_id": unit_id,
+        "overdue_only": overdue_only,
+    }
+    return documents, state
+
+
+@admin_required
+def document_all(request):
+    documents, state = _filtered_documents(request)
     page = Paginator(documents, DOCUMENTS_PER_PAGE).get_page(request.GET.get("page"))
     return render(
         request,
         "documents/document_all.html",
         {
             "page": page,
-            "query": query,
-            "status": status,
-            "flow_id": flow_id,
-            "overdue_only": overdue_only,
+            **state,
             "overdue_days": settings.OVERDUE_DAYS,
             "statuses": Document.Status.choices,
             "flows": Flow.objects.only("id", "name"),
+            "units": Unit.objects.only("id", "username", "display_name").order_by("display_name", "username"),
+            "filter_params": _paged_params(request),
+        },
+    )
+
+
+def _download_response(content, filename, content_type):
+    response = HttpResponse(content, content_type=content_type)
+    response["Content-Disposition"] = content_disposition_header(True, filename)
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@admin_required
+@require_GET
+def document_all_export(request):
+    documents, _ = _filtered_documents(request)
+    rows = list(documents[: EXPORT_MAX_ROWS + 1])
+    if len(rows) > EXPORT_MAX_ROWS:
+        messages.error(
+            request,
+            f"Süzgece uyan belge sayısı {EXPORT_MAX_ROWS} satır sınırını aşıyor; "
+            "dışa aktarmak için süzgeci daraltın.",
+        )
+        params = _paged_params(request)
+        return redirect(f"{reverse('document_all')}?{params}" if params else reverse("document_all"))
+    stamp = timezone.localtime().strftime("%Y%m%d_%H%M")
+    return _download_response(
+        exports.document_list_workbook(rows), f"belgeler_{stamp}.xlsx", exports.XLSX_CONTENT_TYPE
+    )
+
+
+def _history_document(request, pk):
+    document, holds, history = _visible_document(request, pk)
+    if not history:
+        raise PermissionDenied
+    versions = list(document.versions.select_related("created_by").order_by("-number"))
+    movements = list(
+        document.movements.select_related("from_unit", "to_unit", "version", "actor").order_by("id")
+    )
+    return document, services.build_timeline(document, versions, movements)
+
+
+@login_required
+@require_GET
+def document_export_xlsx(request, pk):
+    document, timeline = _history_document(request, pk)
+    return _download_response(
+        exports.document_history_workbook(document, timeline),
+        exports.export_filename(document.reference, "gecmis.xlsx"),
+        exports.XLSX_CONTENT_TYPE,
+    )
+
+
+@login_required
+@require_GET
+def document_print(request, pk):
+    document, timeline = _history_document(request, pk)
+    response = render(
+        request,
+        "documents/document_print.html",
+        {
+            "document": document,
+            "timeline": timeline,
+            "total_duration": exports.total_duration_text(document, timezone.now()),
+            "printed_at": timezone.now(),
+        },
+    )
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+def _track_steps(document, movements):
+    """Belgenin uğradığı birimler sırayla: başlatan birim, ardından her hareketin alıcısı."""
+    path = [document.created_by] + [movement.to_unit for movement in movements]
+    steps = [{"unit": unit, "current": False, "ellipsis": False} for unit in path]
+    steps[-1]["current"] = True
+    if len(steps) > TRACK_STEPS_SHOWN:
+        steps = steps[:1] + [{"unit": None, "current": False, "ellipsis": True}] + steps[-(TRACK_STEPS_SHOWN - 2) :]
+    return steps
+
+
+@login_required
+def document_tracking(request):
+    unit = request.user
+    if not (
+        Flow.objects.filter(start_unit=unit, is_active=True).exists()
+        or Document.objects.filter(created_by=unit).exists()
+    ):
+        raise PermissionDenied
+    status = request.GET.get("durum", "")
+    documents = (
+        Document.objects.filter(created_by=unit)
+        .select_related("flow", "current_unit", "created_by")
+        .with_waiting_since()
+        .order_by("-updated_at", "-id")
+    )
+    if status in Document.Status.values:
+        documents = documents.filter(status=status)
+    else:
+        status = ""
+    page = Paginator(documents, DOCUMENTS_PER_PAGE).get_page(request.GET.get("page"))
+    rows = list(page.object_list)
+    moves = defaultdict(list)
+    if rows:
+        for movement in (
+            Movement.objects.filter(document__in=rows).select_related("to_unit").order_by("id")
+        ):
+            moves[movement.document_id].append(movement)
+    for document in rows:
+        document_moves = moves[document.pk]
+        document.last_move = document_moves[-1] if document_moves else None
+        document.steps = _track_steps(document, document_moves)
+    page.object_list = rows
+    return render(
+        request,
+        "documents/document_tracking.html",
+        {
+            "page": page,
+            "status": status,
+            "statuses": Document.Status.choices,
             "filter_params": _paged_params(request),
         },
     )

@@ -5,8 +5,9 @@ from unittest import mock
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from .forms import FlowTransitionsForm
@@ -379,7 +380,7 @@ class SeedDemoTests(TestCase):
         self.assertIn("Rastgele şifre, yonetici", first)
         self.assertIn("Rastgele şifre, diğer", first)
         counts = (Unit.objects.count(), Flow.objects.count(), FlowTransition.objects.count())
-        self.assertEqual(counts, (10, 2, 11))
+        self.assertEqual(counts, (10, 3, 15))
 
         second = self.run_seed()
         self.assertNotIn("Rastgele şifre", second)
@@ -510,3 +511,139 @@ class UnitDeletedDuringSaveTests(FlowFixtureMixin, TestCase):
             response = self.client.post(url, {f"to_{self.a.pk}": [self.b.pk, self.c.pk]})
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, self.GONE)
+
+
+class DiagramLayoutTests(TestCase):
+    @staticmethod
+    def overlap(a, b):
+        return not (
+            a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"] or a["y"] + a["h"] <= b["y"] or b["y"] + b["h"] <= a["y"]
+        )
+
+    def assertNoOverlap(self, layout):
+        boxes = list(layout["nodes"].values())
+        for index, first in enumerate(boxes):
+            self.assertGreaterEqual(first["x"], 0)
+            self.assertGreaterEqual(first["y"], 0)
+            self.assertLessEqual(first["x"] + first["w"], layout["width"])
+            self.assertLessEqual(first["y"] + first["h"], layout["height"])
+            for second in boxes[index + 1 :]:
+                self.assertFalse(self.overlap(first, second))
+
+    def test_two_units_deterministic(self):
+        from .diagram import compute_layout
+
+        first = compute_layout([1, 2], [(1, 2)], 1)
+        self.assertEqual(first, compute_layout([1, 2], [(1, 2)], 1))
+        self.assertEqual((first["nodes"][1]["layer"], first["nodes"][2]["layer"]), (0, 1))
+        self.assertLess(first["nodes"][1]["x"], first["nodes"][2]["x"])
+        self.assertEqual([edge["kind"] for edge in first["edges"]], ["forward"])
+        self.assertNoOverlap(first)
+
+    def test_cycle_and_bidirectional_edges_get_distinct_paths(self):
+        from .diagram import compute_layout
+
+        layout = compute_layout([1, 2, 3], [(1, 2), (2, 1), (2, 3), (3, 1)], 1)
+        kinds = {(e["from"], e["to"]): e["kind"] for e in layout["edges"]}
+        self.assertEqual(kinds, {(1, 2): "forward", (2, 1): "back", (2, 3): "forward", (3, 1): "back"})
+        self.assertTrue(all(e["bidirectional"] for e in layout["edges"] if {e["from"], e["to"]} == {1, 2}))
+        self.assertEqual(len({e["path"] for e in layout["edges"]}), 4)
+        self.assertNoOverlap(layout)
+        back = [e for e in layout["edges"] if e["kind"] == "back"]
+        self.assertEqual(sorted(e["lane"] for e in back), [0, 1])
+
+    def test_eight_units_branching_no_overlap_and_unreachable_last(self):
+        from .diagram import compute_layout
+
+        edges = [(1, 2), (2, 3), (2, 4), (2, 1), (3, 5), (4, 5), (5, 6), (6, 2), (1, 6), (7, 1)]
+        layout = compute_layout(list(range(1, 9)), edges, 1)
+        self.assertNoOverlap(layout)
+        self.assertEqual(layout["nodes"][1]["layer"], 0)
+        self.assertEqual(layout["nodes"][6]["layer"], 1)
+        unreachable = {pk for pk, box in layout["nodes"].items() if box["unreachable"]}
+        self.assertEqual(unreachable, {7, 8})
+        self.assertEqual(layout["nodes"][7]["layer"], layout["nodes"][8]["layer"])
+        self.assertGreater(layout["nodes"][7]["layer"], max(layout["nodes"][pk]["layer"] for pk in range(1, 7)))
+        same = compute_layout([1, 2, 3], [(1, 2), (1, 3), (2, 3), (3, 2)], 1)
+        self.assertEqual({e["kind"] for e in same["edges"] if {e["from"], e["to"]} == {2, 3}}, {"same"})
+        self.assertNoOverlap(same)
+
+    def test_forward_edges_always_advance_exactly_one_layer(self):
+        from .diagram import compute_layout
+
+        layout = compute_layout([1, 2, 3], [(1, 2), (2, 3), (1, 3)], 1)
+        self.assertEqual(layout["nodes"][3]["layer"], 1)
+        self.assertEqual({e["kind"] for e in layout["edges"]}, {"forward", "same"})
+        self.assertNoOverlap(layout)
+
+    def test_compact_is_smaller(self):
+        from .diagram import compute_layout
+
+        edges = [(1, 2), (2, 3)]
+        self.assertLess(compute_layout([1, 2, 3], edges, 1, compact=True)["width"], compute_layout([1, 2, 3], edges, 1)["width"])
+
+
+class FlowDiagramViewTests(FlowFixtureMixin, TestCase):
+    def url(self):
+        return reverse("flow_transitions", args=[self.flow.pk])
+
+    def test_admin_sees_svg_without_inline_style_or_script(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(self.url())
+        html = response.content.decode()
+        self.assertContains(response, '<svg class="flow-diagram"')
+        self.assertContains(response, 'role="img"')
+        self.assertContains(response, "marker-end=")
+        self.assertNotIn("style=", html)
+        self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)")
+        self.assertContains(response, "fd-start")
+        self.assertContains(response, "fd-edge-back")
+        self.assertIn("Başlangıç birimi: Öğrenci İşleri", response.context["diagram"]["description"])
+
+    def test_flagging_unreachable_inactive_and_long_names(self):
+        self.d.display_name = "Çok Uzun Bir Birim Adı Ki Kutuya Sığmaz Elbette"
+        self.d.is_active = False
+        self.d.save()
+        self.flow.units.add(self.d)
+        self.client.force_login(self.admin)
+        response = self.client.get(self.url())
+        node = [n for n in response.context["diagram"]["nodes"] if n["pk"] == self.d.pk][0]
+        self.assertIn("fd-unreachable", node["css"])
+        self.assertIn("fd-inactive", node["css"])
+        self.assertTrue(node["label"].endswith("…"))
+        self.assertLessEqual(len(node["label"]), 21)
+        self.assertEqual(node["full"], self.d.display_name)
+        self.assertContains(response, f"<title>{self.d.display_name} (Ulaşılamıyor, Pasif)</title>")
+
+    def test_non_admin_and_anonymous_denied(self):
+        self.client.force_login(self.plain)
+        self.assertEqual(self.client.get(self.url()).status_code, 403)
+        self.client.logout()
+        self.assertRedirects(self.client.get(self.url()), f"/giris/?next={self.url()}")
+
+    def test_query_count_constant(self):
+        self.client.force_login(self.admin)
+        self.client.get(self.url())
+        with CaptureQueriesContext(connection) as small:
+            self.client.get(self.url())
+        for index in range(6):
+            extra = make_unit(f"x{index}", f"Ek {index}")
+            self.flow.units.add(extra)
+            FlowTransition.objects.create(flow=self.flow, from_unit=self.c, to_unit=extra)
+        with CaptureQueriesContext(connection) as large:
+            self.client.get(self.url())
+        self.assertEqual(len(small), len(large))
+
+
+class SeedStudentFlowTests(TestCase):
+    def test_third_flow_starts_with_student_and_rerun_keeps_it(self):
+        call_command("seed_demo", "--password", "Deneme-Sifre-91", "--admin-password", "Yonetici-Sifre-17", stdout=io.StringIO())
+        flow = Flow.objects.get(name="Öğrenci Belgesi Talebi")
+        self.assertEqual(flow.start_unit.username, "ogrenci_1")
+        self.assertEqual(flow.start_unit.kind, Unit.Kind.STUDENT)
+        self.assertEqual(list(flow.unreachable_units()), [])
+        self.assertEqual(list(flow.units_without_return_path()), [])
+        count = FlowTransition.objects.filter(flow=flow).count()
+        call_command("seed_demo", stdout=io.StringIO())
+        self.assertEqual(Flow.objects.filter(name="Öğrenci Belgesi Talebi").count(), 1)
+        self.assertEqual(FlowTransition.objects.filter(flow=flow).count(), count)

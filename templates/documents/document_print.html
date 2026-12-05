@@ -1,0 +1,52 @@
+{% load static %}<!DOCTYPE html>
+<html lang="tr" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{{ document.reference }} geçmişi - Belge Akış Sistemi</title>
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  <script src="{% static 'js/print.js' %}" defer></script>
+</head>
+<body class="print-body">
+  <main class="print-sheet">
+    <div class="print-actions no-print">
+      <button type="button" class="btn" data-print>Yazdır / PDF olarak kaydet</button>
+      <a class="btn btn-secondary" href="{% url 'document_detail' document.pk %}">Belgeye dön</a>
+    </div>
+    <h1>Belge geçmişi: {{ document.reference }}</h1>
+    <dl class="details">
+      <dt>Numara</dt><dd>{{ document.reference }}</dd>
+      <dt>Akış</dt><dd>{{ document.flow.name }}</dd>
+      {% if document.title %}<dt>Açıklama</dt><dd>{{ document.title }}</dd>{% endif %}
+      <dt>Durum</dt><dd>{{ document.get_status_display }}</dd>
+      <dt>Başlatan</dt><dd>{{ document.created_by }}</dd>
+      <dt>Şu anki birim</dt><dd>{{ document.current_unit }}</dd>
+      <dt>Açılış</dt><dd>{{ document.created_at|date:"d.m.Y H:i" }}</dd>
+      {% if document.completed_at %}<dt>Tamamlanma</dt><dd>{{ document.completed_at|date:"d.m.Y H:i" }}</dd>{% endif %}
+      <dt>Toplam süre</dt><dd>{{ total_duration }}</dd>
+    </dl>
+    <h2>Geçmiş</h2>
+    <table class="table print-table">
+      <thead>
+        <tr><th>#</th><th>Tarih</th><th>Olay</th><th>Yapan</th><th>Kimden → Kime</th><th>Versiyon</th><th>Not</th><th>Birimde kalma</th></tr>
+      </thead>
+      <tbody>
+        {% for event in timeline %}
+        <tr>
+          <td>{{ forloop.counter }}</td>
+          <td>{{ event.at|date:"d.m.Y H:i" }}</td>
+          <td>{{ event.label }}</td>
+          <td>{{ event.actor|default_if_none:"" }}</td>
+          <td>{% if event.to_unit %}{{ event.from_unit }} → {{ event.to_unit }}{% endif %}</td>
+          <td>{{ event.version }}</td>
+          <td>{{ event.note }}</td>
+          <td>{% if event.stay %}{{ event.stay }}{% if event.stay_open %} (devam ediyor){% endif %}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="muted small print-foot">Çıktı: {{ printed_at|date:"d.m.Y H:i" }}, {{ user }}</p>
+  </main>
+</body>
+</html>

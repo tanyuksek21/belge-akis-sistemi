@@ -2,7 +2,8 @@ import hashlib
 import logging
 import shutil
 import tempfile
-from datetime import timedelta
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 from pathlib import Path
 from unittest import mock
 
@@ -779,7 +780,7 @@ class ListTests(DocumentTestCase):
         self.login(self.admin)
         url = reverse("document_all")
         self.new_document(reference="Q1")
-        with self.assertNumQueries(6) as context:
+        with self.assertNumQueries(7) as context:
             self.client.get(url)
         first = len(context.captured_queries)
         for i in range(10):
@@ -1092,7 +1093,7 @@ class ReassignTests(DocumentTestCase):
         self.login(self.admin)
         page = self.client.get(detail)
         self.assertContains(page, "Belgeyi başka birime aktar")
-        self.assertNotContains(page, "Pasif Birim")
+        self.assertNotContains(page, "(pasif)")  # pasif birim aktarma seçeneği olarak sunulmaz
         self.assertEqual(self.client.get(url).status_code, 405)
         response = self.client.post(url, {"target": self.dan.pk, "note": "yönlendirme"})
         self.assertRedirects(response, detail)
@@ -1754,3 +1755,433 @@ class TimelineTests(DocumentTestCase):
             self.forward(document, self.sek, self.oi)
             self.forward(document, self.oi, self.sek)
         self.assertEqual(few, count())
+
+
+class DocumentDiagramTests(DocumentTestCase):
+    def test_history_viewers_see_diagram_with_current_unit(self):
+        document = self.new_document(reference="SEMA-1")
+        self.forward(document, self.oi, self.sek)
+        url = reverse("document_detail", args=[document.pk])
+        for unit in (self.admin, self.oi):
+            self.login(unit)
+            response = self.client.get(url)
+            html = response.content.decode()
+            self.assertContains(response, '<svg class="flow-diagram"')
+            self.assertNotIn("style=", html)
+            self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)")
+            current = [n for n in response.context["diagram"]["nodes"] if "fd-current" in n["css"]]
+            self.assertEqual([n["pk"] for n in current], [self.sek.pk])
+        self.login(self.sek)  # elinde tutan ama tam geçmişe yetkisiz
+        self.assertNotContains(self.client.get(url), "flow-diagram")
+        self.login(self.dan)  # ilgisiz
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+
+class DashboardTests(DocumentTestCase):
+    url = "/panel/"
+
+    def test_access(self):
+        self.assertRedirects(self.client.get(self.url), f"/giris/?next={self.url}")
+        self.login(self.oi)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.login(self.admin)
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+        self.assertContains(self.client.get("/"), "Gelen Kutusu")  # açılış sayfası değişmedi
+        self.assertContains(self.client.get("/"), 'href="/panel/"')
+        self.login(self.oi)
+        self.assertNotContains(self.client.get("/"), 'href="/panel/"')
+
+    def test_empty_state(self):
+        self.login(self.admin)
+        totals = self.client.get(self.url).context["totals"]
+        self.assertEqual((totals["active"], totals["completed"], totals["overdue"]), (0, 0, 0))
+        self.assertEqual(totals["average_text"], "—")
+
+    def build(self):
+        old = self.new_document(reference="P-OLD")
+        self.forward(old, self.oi, self.sek)
+        set_age(old, days=10)  # sek'te 10 gündür, geciken
+        edge = self.new_document(reference="P-EDGE")
+        self.forward(edge, self.oi, self.sek)
+        set_age(edge, days=2, hours=23)  # eşiğin altında
+        fresh = self.new_document(reference="P-NEW")  # oi'de
+        done = self.new_document(reference="P-DONE")
+        self.forward(done, self.oi, self.sek)
+        self.forward(done, self.sek, self.oi)
+        services.complete_document(done, self.oi)
+        stamp = timezone.now() - timedelta(days=20)
+        Document.objects.filter(pk=done.pk).update(created_at=stamp - timedelta(days=2), completed_at=stamp)
+        Document.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=40))
+        return old, edge, fresh, done
+
+    def test_counts_threshold_and_periods(self):
+        self.build()
+        self.login(self.admin)
+        context = self.client.get(self.url).context
+        totals = context["totals"]
+        self.assertEqual((totals["active"], totals["completed"], totals["overdue"]), (3, 1, 1))
+        # P-OLD 40 gün önce açıldı: 7/30 gün dışı; P-DONE 22 gün önce: yalnızca 30 gün; diğer ikisi her ikisinde.
+        self.assertEqual((totals["opened_7"], totals["opened_30"]), (2, 3))
+        self.assertEqual((totals["completed_7"], totals["completed_30"]), (0, 1))
+        self.assertEqual(totals["average_text"], "2 gün")
+        rows = {row["unit"]: row for row in context["per_unit"]}
+        self.assertEqual((rows[self.sek]["count"], rows[self.sek]["overdue"]), (2, 1))
+        self.assertEqual((rows[self.oi]["count"], rows[self.oi]["overdue"]), (1, 0))
+        self.assertEqual(context["per_unit"][0]["unit"], self.sek)  # en çok bekleyen önce
+        self.assertEqual(rows[self.sek]["oldest_text"], "10 gün")
+        flow = next(f for f in context["flows"] if f.pk == self.flow.pk)
+        self.assertEqual((flow.active_count, flow.completed_count), (3, 1))
+        self.assertEqual([d.reference for d in context["longest"]], ["P-OLD", "P-EDGE", "P-NEW"])
+
+    def test_threshold_follows_setting(self):
+        self.build()
+        self.login(self.admin)
+        with override_settings(OVERDUE_DAYS=1):
+            self.assertEqual(self.client.get(self.url).context["totals"]["overdue"], 2)
+        with override_settings(OVERDUE_DAYS=30):
+            self.assertEqual(self.client.get(self.url).context["totals"]["overdue"], 0)
+
+    def test_longest_limited_to_ten_and_links_work(self):
+        for index in range(12):
+            self.new_document(reference=f"L-{index}")
+        self.login(self.admin)
+        response = self.client.get(self.url)
+        self.assertEqual(len(response.context["longest"]), 10)
+        link = f"/belgeler/tumu/?durum=ACTIVE&amp;birim={self.oi.pk}"
+        self.assertContains(response, link)
+        listing = self.client.get("/belgeler/tumu/", {"durum": "ACTIVE", "birim": self.oi.pk})
+        self.assertEqual(listing.context["page"].paginator.count, 12)
+        self.assertNotIn("style=", response.content.decode())
+
+    def test_query_count_does_not_grow(self):
+        self.new_document(reference="C-1")
+        self.login(self.admin)
+        self.client.get(self.url)
+        with CaptureQueriesContext(connection) as small:
+            self.client.get(self.url)
+        self.build()
+        for index in range(5):
+            self.new_document(reference=f"C-X{index}")
+        with CaptureQueriesContext(connection) as large:
+            self.client.get(self.url)
+        self.assertEqual(len(small), len(large))
+
+
+class UnitFilterTests(DocumentTestCase):
+    def test_unit_filter_combines_with_other_filters(self):
+        a = self.new_document(reference="F-A")
+        b = self.new_document(reference="F-B")
+        self.forward(a, self.oi, self.sek)
+        set_age(a, days=5)
+        self.login(self.admin)
+        refs = lambda **params: {d.reference for d in self.client.get("/belgeler/tumu/", params).context["page"]}
+        self.assertEqual(refs(birim=self.sek.pk), {"F-A"})
+        self.assertEqual(refs(birim=self.oi.pk), {"F-B"})
+        self.assertEqual(refs(birim=self.sek.pk, geciken="1"), {"F-A"})
+        self.assertEqual(refs(birim=self.oi.pk, geciken="1"), set())
+        self.assertEqual(refs(birim=self.sek.pk, q="F-B"), set())
+        self.assertEqual(refs(birim="abc"), {"F-A", "F-B"})
+        self.assertEqual(refs(birim="9" * 30), {"F-A", "F-B"})
+
+
+class TrackingTests(DocumentTestCase):
+    url = "/belgeler/takip/"
+
+    def test_access(self):
+        self.assertRedirects(self.client.get(self.url), f"/giris/?next={self.url}")
+        self.login(self.dan)  # başlatmaz, belge açmamış
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertNotContains(self.client.get("/"), "Başvurularım")
+        self.login(self.oi)
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+        self.assertContains(self.client.get("/"), "Başvurularım")
+
+    def test_only_own_documents_with_progress_and_overdue(self):
+        mine = self.new_document(reference="T-MINE")
+        self.forward(mine, self.oi, self.sek, "gitti")
+        self.forward(mine, self.sek, self.dan)
+        set_age(mine, days=5)
+        other_flow = Flow.objects.create(name="Başka Akış", start_unit=self.sek)
+        other_flow.units.set([self.sek, self.oi])
+        FlowTransition.objects.create(flow=other_flow, from_unit=self.sek, to_unit=self.oi)
+        foreign = services.create_document(self.sek, other_flow, "T-OTHER", "", upload())
+        self.login(self.oi)
+        response = self.client.get(self.url)
+        rows = list(response.context["page"].object_list)
+        self.assertEqual([d.reference for d in rows], ["T-MINE"])
+        self.assertNotContains(response, "T-OTHER")
+        row = rows[0]
+        self.assertEqual([s["unit"] for s in row.steps], [self.oi, self.sek, self.dan])
+        self.assertEqual([s["current"] for s in row.steps], [False, False, True])
+        self.assertEqual(row.last_move.kind, Movement.Kind.FORWARD)
+        self.assertContains(response, "Gecikmiş")
+        self.assertContains(response, 'aria-current="step"')
+        self.assertContains(response, "Dolaşımda")
+        self.login(self.sek)  # kendi belgesini görür, oi'ninkini görmez
+        refs = [d.reference for d in self.client.get(self.url).context["page"].object_list]
+        self.assertEqual(refs, ["T-OTHER"])
+        self.assertNotIn("style=", response.content.decode())
+
+    def test_status_filter_pagination_and_completed(self):
+        done = self.new_document(reference="T-DONE")
+        self.forward(done, self.oi, self.sek)
+        self.forward(done, self.sek, self.oi)
+        services.complete_document(done, self.oi)
+        with mock.patch("documents.views.DOCUMENTS_PER_PAGE", 2):
+            for index in range(3):
+                self.new_document(reference=f"T-{index}")
+            self.login(self.oi)
+            first = self.client.get(self.url, {"durum": "ACTIVE"})
+            self.assertEqual(first.context["page"].paginator.num_pages, 2)
+            self.assertContains(first, "durum=ACTIVE&amp;page=2")
+            self.assertEqual(
+                {d.reference for d in self.client.get(self.url, {"durum": "COMPLETED"}).context["page"]}, {"T-DONE"}
+            )
+            self.assertEqual(self.client.get(self.url, {"durum": "x"}).context["status"], "")
+        page = self.client.get(self.url, {"durum": "COMPLETED"})
+        self.assertNotContains(page, "Gecikmiş")
+        self.assertContains(page, "tamamlandı")
+
+    def test_long_path_is_collapsed_and_queries_constant(self):
+        document = self.new_document(reference="T-LONG")
+        for _ in range(5):
+            self.forward(document, self.oi, self.sek)
+            self.forward(document, self.sek, self.oi)
+        self.login(self.oi)
+        steps = self.client.get(self.url).context["page"].object_list[0].steps
+        self.assertEqual(len(steps), 7)
+        self.assertTrue(steps[1]["ellipsis"])
+        self.assertTrue(steps[-1]["current"])
+        self.client.get(self.url)
+        with CaptureQueriesContext(connection) as small:
+            self.client.get(self.url)
+        for index in range(6):
+            extra = self.new_document(reference=f"T-X{index}")
+            self.forward(extra, self.oi, self.sek)
+        with CaptureQueriesContext(connection) as large:
+            self.client.get(self.url)
+        self.assertEqual(len(small), len(large))
+
+
+class ExportTests(DocumentTestCase):
+    def history_url(self, document, name="document_export_xlsx"):
+        return reverse(name, args=[document.pk])
+
+    def load(self, response):
+        import io
+
+        from openpyxl import load_workbook
+
+        return load_workbook(io.BytesIO(response.content))
+
+    def build(self):
+        document = self.new_document(reference="EX-1")
+        services.add_revision(document, self.oi, upload(b"v1"), "=HYPERLINK(\"http://x\")")
+        self.forward(document, self.oi, self.sek, "+1+1")
+        self.forward(document, self.sek, self.dan, "@SUM(A1)")
+        services.return_document(document, self.dan, "-2+3\x01")
+        return Document.objects.get(pk=document.pk)
+
+    def test_workbook_contents_and_headers(self):
+        document = self.build()
+        self.login(self.admin)
+        response = self.client.get(self.history_url(document))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.assertEqual(response["Content-Disposition"], 'attachment; filename="EX-1_gecmis.xlsx"')
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+        workbook = self.load(response)
+        self.assertEqual(workbook.sheetnames, ["Özet", "Geçmiş"])
+        summary = {row[0].value: row[1].value for row in workbook["Özet"].iter_rows(min_row=2)}
+        self.assertEqual(summary["Numara"], "EX-1")
+        self.assertEqual(summary["Akış"], self.flow.name)
+        self.assertEqual(summary["Durum"], "Dolaşımda")
+        self.assertEqual(summary["Başlatan"], "Öğrenci İşleri")
+        self.assertEqual(summary["Şu anki birim"], "Sekreter")
+        self.assertIsNone(summary["Tamamlanma zamanı"])
+        self.assertIn("devam ediyor", summary["Toplam süre"])
+        self.assertTrue(workbook["Özet"]["A1"].font.bold)
+        history = workbook["Geçmiş"]
+        header = [c.value for c in history[1]]
+        self.assertEqual(
+            header,
+            ["Sıra", "Tarih-saat", "Olay", "Yapan birim", "Kimden", "Kime", "Versiyon", "Not", "Birimde kalma süresi"],
+        )
+        self.assertTrue(all(c.font.bold for c in history[1]))
+        rows = [[c.value for c in row] for row in history.iter_rows(min_row=2)]
+        self.assertEqual([r[2] for r in rows], ["Belge açıldı", "Yeni versiyon", "Gönderim", "Gönderim", "İade"])
+        self.assertEqual([r[0] for r in rows], [1, 2, 3, 4, 5])
+        self.assertEqual((rows[2][4], rows[2][5], rows[2][3]), ("Öğrenci İşleri", "Sekreter", "Öğrenci İşleri"))
+        self.assertTrue(rows[0][8])
+        self.assertGreater(history.column_dimensions["H"].width, 20)
+
+    def test_formula_injection_stored_as_text(self):
+        document = self.build()
+        self.login(self.admin)
+        history = self.load(self.client.get(self.history_url(document)))["Geçmiş"]
+        notes = {row[7].value: row[7] for row in history.iter_rows(min_row=2)}
+        for text in ('=HYPERLINK("http://x")', "+1+1", "@SUM(A1)", "-2+3"):
+            self.assertIn(text, notes)
+            self.assertEqual(notes[text].data_type, "s")
+        import zipfile, io as _io
+
+        archive = zipfile.ZipFile(_io.BytesIO(self.client.get(self.history_url(document)).content))
+        sheets = "".join(archive.read(n).decode() for n in archive.namelist() if n.startswith("xl/worksheets/"))
+        self.assertNotIn("<f>", sheets)
+
+    def test_formula_like_reference_and_unit_names_are_text(self):
+        from documents import exports
+
+        document = self.new_document(reference="EX-2")
+        self.oi.display_name = "=cmd|' /C calc'!A0"
+        self.oi.save()
+        document = Document.objects.select_related("flow", "created_by", "current_unit").get(pk=document.pk)
+        import io as _io
+
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(_io.BytesIO(exports.document_history_workbook(document, [])))
+        cells = [c for row in workbook["Özet"].iter_rows() for c in row if isinstance(c.value, str) and c.value.startswith("=")]
+        self.assertTrue(cells)
+        self.assertTrue(all(c.data_type == "s" for c in cells))
+
+    def test_dates_use_project_timezone_without_tzinfo(self):
+        document = self.new_document(reference="EX-3")
+        fixed = timezone.make_aware(datetime(2026, 1, 15, 12, 30), dt_timezone.utc)
+        Document.objects.filter(pk=document.pk).update(created_at=fixed)
+        DocumentVersion.objects.filter(document=document).update(created_at=fixed)
+        self.login(self.admin)
+        workbook = self.load(self.client.get(self.history_url(document)))
+        stamp = workbook["Geçmiş"]["B2"].value
+        self.assertIsNone(stamp.tzinfo)
+        self.assertEqual((stamp.hour, stamp.minute), (14, 30))  # Asia/Famagusta = UTC+2 (kış)
+        opened = {r[0].value: r[1].value for r in workbook["Özet"].iter_rows(min_row=2)}["Açılış zamanı"]
+        self.assertEqual(opened, stamp)
+
+    def test_completed_document_summary(self):
+        document = self.new_document(reference="EX-4")
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.oi)
+        services.complete_document(document, self.oi)
+        self.login(self.oi)
+        summary = {r[0].value: r[1].value for r in self.load(self.client.get(self.history_url(document)))["Özet"].iter_rows(min_row=2)}
+        self.assertEqual(summary["Durum"], "Tamamlandı")
+        self.assertIsNotNone(summary["Tamamlanma zamanı"])
+        self.assertNotIn("devam ediyor", summary["Toplam süre"])
+
+    def test_permissions_for_both_exports(self):
+        document = self.new_document(reference="EX-5")
+        self.forward(document, self.oi, self.sek)
+        self.forward(document, self.sek, self.dan)
+        for name in ("document_export_xlsx", "document_print"):
+            url = self.history_url(document, name)
+            self.client.logout()
+            self.assertRedirects(self.client.get(url), f"/giris/?next={url}")
+            self.login(self.oi)
+            self.assertEqual(self.client.get(url).status_code, 200)
+            self.login(self.admin)
+            self.assertEqual(self.client.get(url).status_code, 200)
+            self.login(self.dan)  # elinde tutan, tam geçmiş yok
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.login(self.sek)  # dokunmuş
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.login(self.bol)  # ilgisiz
+            self.assertEqual(self.client.get(url).status_code, 404)
+            self.login(self.oi)
+            self.assertEqual(self.client.post(url).status_code, 405)
+
+    def test_print_page_is_menuless_and_light(self):
+        document = self.build()
+        self.login(self.admin)
+        response = self.client.get(self.history_url(document, "document_print"))
+        html = response.content.decode()
+        self.assertContains(response, 'data-theme="light"')
+        self.assertNotIn("main-nav", html)
+        self.assertNotIn("theme.js", html)
+        self.assertNotIn("style=", html)
+        self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)")
+        self.assertContains(response, "EX-1")
+        self.assertContains(response, "-2+3")
+        css = (settings.BASE_DIR / "static" / "css" / "app.css").read_text(encoding="utf-8")
+        self.assertIn("@media print", css)
+
+    def test_detail_links_only_for_history_viewers(self):
+        document = self.new_document(reference="EX-6")
+        self.forward(document, self.oi, self.sek)
+        self.login(self.oi)
+        page = self.client.get(reverse("document_detail", args=[document.pk]))
+        self.assertContains(page, "Excel olarak indir")
+        self.assertContains(page, "Yazdır / PDF")
+        self.login(self.sek)
+        page = self.client.get(reverse("document_detail", args=[document.pk]))
+        self.assertNotContains(page, "Excel olarak indir")
+        self.assertNotContains(page, "Yazdır / PDF")
+
+    def test_illegal_characters_removed(self):
+        document = self.build()
+        self.login(self.admin)
+        history = self.load(self.client.get(self.history_url(document)))["Geçmiş"]
+        self.assertEqual(history["H6"].value, "-2+3")
+
+
+class AllDocumentsExportTests(DocumentTestCase):
+    url = "/belgeler/tumu/excel/"
+
+    def load(self, response):
+        import io
+
+        from openpyxl import load_workbook
+
+        return load_workbook(io.BytesIO(response.content))["Belgeler"]
+
+    def test_access(self):
+        self.assertRedirects(self.client.get(self.url), f"/giris/?next={self.url}")
+        self.login(self.oi)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.login(self.admin)
+        self.assertEqual(self.client.post(self.url).status_code, 405)
+
+    def test_filters_content_and_constant_queries(self):
+        self.oi.display_name = "@Öğrenci"
+        self.oi.save()
+        old = self.new_document(reference="EXP-OLD")
+        self.forward(old, self.oi, self.sek)
+        set_age(old, days=6)
+        self.new_document(reference="EXP-NEW")
+        self.login(self.admin)
+        response = self.client.get(self.url, {"geciken": "1"})
+        self.assertIn("attachment", response["Content-Disposition"])
+        sheet = self.load(response)
+        rows = [[c.value for c in row] for row in sheet.iter_rows(min_row=2)]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            [c.value for c in sheet[1]],
+            ["Numara", "Akış", "Durum", "Başlatan", "Şu anki birim", "Açılış", "Bekleme süresi", "Gecikmiş mi"],
+        )
+        self.assertEqual((rows[0][0], rows[0][2], rows[0][4], rows[0][7]), ("EXP-OLD", "Dolaşımda", "Sekreter", "Evet"))
+        self.assertEqual((sheet["D2"].value, sheet["D2"].data_type), ("@Öğrenci", "s"))
+        self.assertEqual(rows[0][6], "6 gün")
+        self.assertEqual(len(list(self.load(self.client.get(self.url)).iter_rows(min_row=2))), 2)
+        self.assertEqual(len(list(self.load(self.client.get(self.url, {"birim": self.sek.pk})).iter_rows(min_row=2))), 1)
+        self.client.get(self.url)
+        with CaptureQueriesContext(connection) as small:
+            self.client.get(self.url)
+        for index in range(8):
+            self.new_document(reference=f"EXP-{index}")
+        with CaptureQueriesContext(connection) as large:
+            self.client.get(self.url)
+        self.assertEqual(len(small), len(large))
+
+    def test_row_limit_redirects_with_message(self):
+        self.new_document(reference="LIM-1")
+        self.new_document(reference="LIM-2")
+        self.login(self.admin)
+        with mock.patch("documents.views.EXPORT_MAX_ROWS", 1):
+            response = self.client.get(self.url, {"durum": "ACTIVE"})
+        self.assertRedirects(response, "/belgeler/tumu/?durum=ACTIVE", fetch_redirect_response=False)
+        self.assertContains(self.client.get("/belgeler/tumu/"), "satır sınırını aşıyor")
+
+    def test_list_page_link_keeps_filters(self):
+        self.login(self.admin)
+        page = self.client.get("/belgeler/tumu/", {"durum": "ACTIVE", "page": "1"})
+        self.assertContains(page, 'href="/belgeler/tumu/excel/?durum=ACTIVE"')

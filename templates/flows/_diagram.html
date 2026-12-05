@@ -1,0 +1,29 @@
+<div class="fd-scroll{% if diagram.compact %} fd-compact{% endif %}" tabindex="0" role="region" aria-label="{{ diagram.label }} (yatay kaydırılabilir)">
+<svg class="flow-diagram" viewBox="0 0 {{ diagram.width|stringformat:'g' }} {{ diagram.height|stringformat:'g' }}" width="{{ diagram.width|stringformat:'.0f' }}" height="{{ diagram.height|stringformat:'.0f' }}" role="img" aria-labelledby="{{ diagram.prefix }}-title {{ diagram.prefix }}-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="{{ diagram.prefix }}-title">{{ diagram.label }}</title>
+  <desc id="{{ diagram.prefix }}-desc">{{ diagram.description }}</desc>
+  <defs>
+    <marker id="{{ diagram.prefix }}-arrow" class="fd-marker" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="fd-arrow" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="{{ diagram.prefix }}-arrow-back" class="fd-marker" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="fd-arrow-back" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+  <g class="fd-edges">
+    {% for edge in diagram.edges %}<path class="{{ edge.css }}" d="{{ edge.path }}" marker-end="url(#{{ edge.marker }})"><title>{{ edge.title }}</title></path>
+    {% endfor %}
+  </g>
+  <g class="fd-nodes">
+    {% for node in diagram.nodes %}<g class="{{ node.css }}"><title>{{ node.title }}</title>
+      <rect x="{{ node.x|stringformat:'g' }}" y="{{ node.y|stringformat:'g' }}" width="{{ node.w }}" height="{{ node.h }}" rx="8" ry="8"/>
+      <text class="fd-name" x="{{ node.cx|stringformat:'g' }}" y="{{ node.name_y|stringformat:'g' }}" text-anchor="middle">{{ node.label }}</text>
+      {% if node.tag %}<text class="fd-tag" x="{{ node.cx|stringformat:'g' }}" y="{{ node.tag_y|stringformat:'g' }}" text-anchor="middle">{{ node.tag }}</text>{% endif %}
+    </g>
+    {% endfor %}
+  </g>
+</svg>
+</div>
+<ul class="fd-legend small muted">
+  <li><span class="fd-key fd-key-forward" aria-hidden="true"></span> ileri geçiş</li>
+  {% if diagram.has_back %}<li><span class="fd-key fd-key-back" aria-hidden="true"></span> geri dönüş (kesikli, altta)</li>{% endif %}
+  {% if diagram.has_current %}<li>Dolu kutu: belgenin şu an bulunduğu birim</li>{% else %}<li>Kalın çerçeve: başlangıç birimi</li>{% endif %}
+  {% if diagram.has_unreachable %}<li>Kesikli sarı kutu: başlangıçtan ulaşılamıyor</li>{% endif %}
+  {% if diagram.has_no_return %}<li>Kesikli kırmızı kutu: başlangıca dönüş yolu yok</li>{% endif %}
+</ul>

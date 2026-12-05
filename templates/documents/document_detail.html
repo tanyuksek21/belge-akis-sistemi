@@ -16,6 +16,12 @@
     <dt>Son versiyon</dt><dd>{{ document.latest_label }}{% if latest %}, {{ latest.created_by }}, {{ latest.created_at|date:"d.m.Y H:i" }}{% endif %}</dd>
     {% if document.completed_at %}<dt>Tamamlanma</dt><dd>{{ document.completed_at|date:"d.m.Y H:i" }}</dd>{% endif %}
   </dl>
+  {% if can_history %}
+  <p class="export-actions">
+    <a class="btn btn-secondary btn-small" href="{% url 'document_export_xlsx' document.pk %}">Excel olarak indir</a>
+    <a class="btn btn-secondary btn-small" href="{% url 'document_print' document.pk %}">Yazdır / PDF</a>
+  </p>
+  {% endif %}
   {% if not holds %}
   {% if can_history %}
   <p class="muted">Belge şu an {{ document.current_unit }} biriminde. Güncel dosyayı yalnızca elinde tutan birim indirebilir; tüm versiyonları aşağıdaki listeden indirebilirsiniz.</p>
@@ -149,6 +155,11 @@
       </tbody>
     </table>
   </div>
+</section>
+
+<section class="card">
+  <h2>Akış şeması</h2>
+  {% include "flows/_diagram.html" %}
 </section>
 
 <section class="card">

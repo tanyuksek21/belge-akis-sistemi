@@ -52,6 +52,17 @@ DEMO_FLOWS = [
             ("dekanlik", "ogrenci_isleri"),
         ],
     },
+    {
+        "name": "Öğrenci Belgesi Talebi",
+        "description": "Öğrencinin başlattığı belge talebi; Başvurularım ekranından izlenir.",
+        "start": "ogrenci_1",
+        "transitions": [
+            ("ogrenci_1", "ogrenci_isleri"),
+            ("ogrenci_isleri", "sekreter_bilgisayar"),
+            ("sekreter_bilgisayar", "ogrenci_isleri"),
+            ("ogrenci_isleri", "ogrenci_1"),
+        ],
+    },
 ]
 
 

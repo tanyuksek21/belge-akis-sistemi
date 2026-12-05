@@ -5,6 +5,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from accounts.permissions import admin_required
 from documents.models import Document
 
+from .diagram import build_flow_diagram
 from .forms import FlowForm, FlowTransitionsForm, UnitGoneError
 from .models import Flow
 
@@ -78,6 +79,7 @@ def flow_transitions(request, pk):
         "inactive_units": inactive_units,
         "start_inactive": not flow.start_unit.is_active,
         "start_has_no_exit": all(unit.pk != flow.start_unit_id for unit, _ in summary),
+        "diagram": build_flow_diagram(flow),
     }
     return render(request, "flows/flow_transitions.html", context)
 

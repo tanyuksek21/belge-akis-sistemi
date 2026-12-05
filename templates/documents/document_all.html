@@ -2,13 +2,22 @@
 {% block title %}Tüm belgeler - Belge Akış Sistemi{% endblock %}
 {% block content %}
 <section class="card">
-  <h1>Tüm belgeler</h1>
+  <div class="page-head">
+    <h1>Tüm belgeler</h1>
+    <a class="btn btn-secondary btn-small" href="{% url 'document_all_export' %}{% if filter_params %}?{{ filter_params }}{% endif %}">Excel olarak indir</a>
+  </div>
   <form method="get" class="toolbar">
     <input type="search" name="q" value="{{ query }}" placeholder="Numara ara" aria-label="Numara ara">
     <select name="akis" aria-label="Akış">
       <option value="">Tüm akışlar</option>
       {% for flow in flows %}
       <option value="{{ flow.pk }}"{% if flow.pk|stringformat:"d" == flow_id %} selected{% endif %}>{{ flow.name }}</option>
+      {% endfor %}
+    </select>
+    <select name="birim" aria-label="Şu an kimde">
+      <option value="">Tüm birimler</option>
+      {% for unit in units %}
+      <option value="{{ unit.pk }}"{% if unit.pk|stringformat:"d" == unit_id %} selected{% endif %}>{{ unit }}</option>
       {% endfor %}
     </select>
     <select name="durum" aria-label="Durum">
@@ -19,7 +28,7 @@
     </select>
     <label class="check"><input type="checkbox" name="geciken" value="1"{% if overdue_only %} checked{% endif %}> <span>Yalnızca gecikenler ({{ overdue_days }} günden uzun)</span></label>
     <button type="submit" class="btn btn-secondary">Filtrele</button>
-    {% if query or status or flow_id or overdue_only %}<a href="{% url 'document_all' %}">Temizle</a>{% endif %}
+    {% if query or status or flow_id or unit_id or overdue_only %}<a href="{% url 'document_all' %}">Temizle</a>{% endif %}
   </form>
   {% if page.object_list %}
   <div class="table-wrap">

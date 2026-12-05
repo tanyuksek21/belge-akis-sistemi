@@ -1,7 +1,11 @@
 from django.contrib.auth.decorators import login_required
+from django.conf import settings
 from django.shortcuts import render
 
+from accounts.permissions import admin_required
 from documents.models import Document, Movement, Notification
+
+from .dashboard import dashboard_data
 
 NOTIFICATIONS_SHOWN = 50
 
@@ -44,3 +48,10 @@ def inbox(request):
             "notifications_shown": NOTIFICATIONS_SHOWN,
         },
     )
+
+
+@admin_required
+def dashboard(request):
+    context = dashboard_data()
+    context["overdue_days"] = settings.OVERDUE_DAYS
+    return render(request, "core/dashboard.html", context)

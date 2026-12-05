@@ -20,6 +20,10 @@
   <p class="muted">Henüz geçiş tanımlanmadı.</p>
   {% endif %}
 
+  <h2>Akış şeması</h2>
+  <p class="muted small">Kayıtlı geçişleri gösterir; aşağıdaki formda yaptığınız değişiklikler kaydedilince güncellenir. Metin karşılığı yukarıdaki özet listesidir.</p>
+  {% include "flows/_diagram.html" %}
+
   {% if start_has_no_exit %}
   <div class="alert alert-warning">Başlangıç birimi ({{ flow.start_unit }}) için hiç çıkış tanımlı değil; belge ilk adımdan ilerleyemez.</div>
   {% endif %}

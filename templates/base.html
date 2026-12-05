@@ -21,8 +21,12 @@
       {% if can_start_documents %}
       <a href="{% url 'document_create' %}"{% if current == "document_create" %} class="active" aria-current="page"{% endif %}>Yeni Belge</a>
       {% endif %}
+      {% if can_track_documents %}
+      <a href="{% url 'document_tracking' %}"{% if current == "document_tracking" %} class="active" aria-current="page"{% endif %}>Başvurularım</a>
+      {% endif %}
       <a href="{% url 'document_sent' %}"{% if current == "document_sent" %} class="active" aria-current="page"{% endif %}>Gönderilenler</a>
       {% if user.is_admin_unit %}
+      <a href="{% url 'dashboard' %}"{% if current == "dashboard" %} class="active" aria-current="page"{% endif %}>Panel</a>
       <a href="{% url 'document_all' %}"{% if current == "document_all" %} class="active" aria-current="page"{% endif %}>Tüm Belgeler</a>
       <a href="{% url 'flow_list' %}"{% if current|slice:":5" == "flow_" %} class="active" aria-current="page"{% endif %}>Akışlar</a>
       <a href="{% url 'unit_list' %}"{% if current|slice:":5" == "unit_" %} class="active" aria-current="page"{% endif %}>Birimler</a>

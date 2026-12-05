@@ -10,14 +10,26 @@ Girne Amerikan Üniversitesi (GAU) için okul belgelerinin (ör. diploma başvur
 |---|---|---|
 | `/` | Gelen Kutusu: birimde bekleyen belgeler (bekleme süresi, geciken belgede "Gecikmiş" rozeti) ve okunmamış bildirimler | giriş yapmış herkes |
 | `/belgeler/yeni/` | Yeni belge (akış, numara, dosya) | akışın başlangıç birimi |
-| `/belgeler/<id>/` | Belge sayfası: özet (bekleme süresi dahil), son hareket, indirme, işlemler, versiyonlar, zaman çizelgesi, yönetici aktarımı | ilgili birimler (aşağıya bakın) |
+| `/belgeler/<id>/` | Belge sayfası: özet (bekleme süresi dahil), son hareket, indirme, işlemler, versiyonlar, akış şeması (belgenin bulunduğu birim vurgulu), zaman çizelgesi, yönetici aktarımı, dışa aktarma bağlantıları | ilgili birimler (aşağıya bakın) |
+| `/belgeler/<id>/excel/` | Belge geçmişini `.xlsx` indirir ("Özet" ve "Geçmiş" sayfaları; dosya adı `<numara>_gecmis.xlsx`) | yönetici ve belgeyi başlatan birim |
+| `/belgeler/<id>/yazdir/` | Yazdırmaya uygun, menüsüz, her zaman açık zeminli geçmiş sayfası; tarayıcının "PDF olarak kaydet" seçeneğiyle PDF alınır | yönetici ve belgeyi başlatan birim |
+| `/belgeler/takip/` | Başvurularım: başlattığım belgelerin durumu, şu an kimde, bekleme süresi, gecikme, son hareket ve izlenen birimlerin adım göstergesi (sayfalama, durum filtresi) | en az bir aktif akışın başlangıç birimi ya da belge başlatmış birim |
 | `/belgeler/gonderilenler/` | Başlattığım veya üzerimden geçen belgeler | giriş yapmış herkes |
-| `/belgeler/tumu/` | Tüm belgeler (numara araması, akış ve durum filtresi, bekleme süresi sütunu, "yalnızca gecikenler" filtresi) | yönetici |
+| `/belgeler/tumu/` | Tüm belgeler (numara araması, akış, şu an kimde (`birim`) ve durum filtresi, bekleme süresi sütunu, "yalnızca gecikenler" filtresi) | yönetici |
+| `/belgeler/tumu/excel/` | Tüm Belgeler listesini o anki süzgeçlerle `.xlsx` indirir (en çok 5000 satır; aşılırsa indirme yapılmaz, süzgeci daraltmanız istenir) | yönetici |
+| `/panel/` | Panel: dolaşımdaki/tamamlanan/geciken sayıları, son 7 ve 30 günde açılan ve tamamlanan belgeler, ortalama tamamlanma süresi, birim başına bekleyen belgeler, akış başına sayılar, en uzun bekleyen 10 belge | yönetici |
 | `/sifre/` | Kendi şifresini değiştirme | giriş yapmış herkes |
 | `/birimler/` | Birim listesi (tür filtresi, arama, sayfalama); yeni birim, düzenleme, pasife alma, şifre belirleme, izsiz birimi silme (`/birimler/<id>/sil/`) | yönetici |
 | `/akislar/` | Akış listesi; yeni akış, düzenleme, silme | yönetici |
 | `/akislar/<id>/duzenle/` | Akış adımı 1: ad, başlangıç birimi, katılımcı birimler | yönetici |
-| `/akislar/<id>/gecisler/` | Akış adımı 2: her birimin belgeyi kimlere gönderebileceği, akış özeti ve uyarılar | yönetici |
+| `/akislar/<id>/gecisler/` | Akış adımı 2: her birimin belgeyi kimlere gönderebileceği, akış özeti, akış şeması ve uyarılar | yönetici |
+
+## Akış şeması, panel, takip ve dışa aktarma
+
+- **Akış şeması:** Birimler kutu, geçişler ok olarak sunucuda üretilen satır içi SVG ile çizilir (JavaScript gerekmez; dar ekranda yatay kaydırılır). Yerleşim `flows/diagram.py` içindeki saf bir fonksiyondur: başlangıç biriminden BFS katmanları soldan sağa, aynı katmandakiler alt alta. Geri dönüş okları kesikli ve altta kavisli çizilir, çift yönlü geçişler ayrı yollardan gider. Başlangıç birimi kalın çerçeveli, başlangıçtan ulaşılamayanlar sarı kesikli, başlangıca dönüş yolu olmayanlar kırmızı noktalı, pasif birimler soluk ve etiketlidir (uyarı mantığı geçişler sayfasındakiyle aynıdır). Uzun adlar kısaltılır, tam ad kutunun `<title>` öğesindedir. Şema geçişler sayfasında (kayıtlı geçişleri gösterir) ve belge sayfasında (tam geçmişi görenlere, belgenin bulunduğu birim vurgulu) çıkar; metin karşılığı geçişler sayfasındaki özet listesi ve SVG'nin `<desc>` öğesidir. Renkler tema değişkenlerindendir; açık ve koyu temada okunur.
+- **Panel:** Sayılar veritabanında toplu sorgularla (`aggregate`/`annotate`) hesaplanır; belge sayısı arttıkça sorgu sayısı büyümez. Ortalama tamamlanma süresi `completed_at - created_at` farkının ortalamasıdır (tamamlanan belge yoksa "—"). Birim satırındaki bağlantı Tüm Belgeler'i o birim ve "Dolaşımda" süzgeciyle açar. Giriş sonrası açılış sayfası yine Gelen Kutusu'dur.
+- **Başvurularım:** Yalnızca belgeyi başlatan birimin kendi belgelerini gösterir (başkasının başlattığı belge görünmez; "Gönderilenler" aynen durur). Adım göstergesi belgenin uğradığı birimleri sırayla gösterir, şu anki birim vurguludur; 7'den uzun yollarda ortası "…" ile kısaltılır. Öğrencinin kendi başvurusunu izleyebilmesi için öğrenci biriminin bir akışın başlangıç birimi olması gerekir (aşağıdaki "Öğrenci Belgesi Talebi" örneği); belgeye ayrı bir "ilgili öğrenci" alanı yoktur.
+- **Dışa aktarma:** Excel dosyaları `openpyxl` ile üretilir; tarihler `Asia/Famagusta` saatiyle yazılır. Kullanıcı kaynaklı metinler (not, birim adı vb.) `=`, `+`, `-`, `@` ile başlasa bile hücreye metin olarak yazılır, formül olarak çalışmaz. Yazdırma sayfası ve Excel uç noktaları yalnızca GET kabul eder; yetki belge sayfasındakiyle aynıdır (ilgisiz birim için 404, dokunmuş ama tam geçmişe yetkisiz birim için 403).
 
 ## Belge dolaşımı
 
@@ -53,7 +65,7 @@ Birimler genel olarak silinmez, pasife alınır. Yalnızca yanlışlıkla açıl
 python manage.py seed_demo [--password ŞİFRE] [--admin-password ŞİFRE]
 ```
 
-Örnek birimleri (`yonetici`, `ogrenci_isleri`, `sekreter_bilgisayar`, `danisman_1`, `ogrenci_1` vb.) ve "Diploma Başvuru Formu" ile "Ders Muafiyet Dilekçesi" akışlarını oluşturur. Komut tekrar çalıştırılabilir; var olan birim ve akışlara (şifre dahil) dokunmaz.
+Örnek birimleri (`yonetici`, `ogrenci_isleri`, `sekreter_bilgisayar`, `danisman_1`, `ogrenci_1` vb.) ve üç akışı oluşturur: "Diploma Başvuru Formu" ve "Ders Muafiyet Dilekçesi" (başlangıç `ogrenci_isleri`) ile "Öğrenci Belgesi Talebi" (başlangıç `ogrenci_1`: `ogrenci_1` → `ogrenci_isleri` → `sekreter_bilgisayar` → geri `ogrenci_isleri` → `ogrenci_1`). Üçüncü akış sayesinde `ogrenci_1` hesabıyla yeni belge açılıp Başvurularım ekranı denenebilir. Komut tekrar çalıştırılabilir; var olan birim ve akışlara (şifre dahil) dokunmaz.
 
 - `yonetici` hesabının şifresi diğer örnek birimlerden ayrıdır. Diğer birimler için `--password` ya da `DEMO_PASSWORD`, yönetici için `--admin-password` ya da `DEMO_ADMIN_PASSWORD` kullanılır.
 - Verilmeyen şifre için rastgele bir şifre üretilir ve yalnızca bir kez ekrana yazılır. Yalnızca `--password` verilirse yönetici için rastgele şifre üretilip yazdırılır.

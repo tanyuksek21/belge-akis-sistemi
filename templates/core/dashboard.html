@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}Panel - Belge Akış Sistemi{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Panel</h1>
+  <div class="stat-grid">
+    <a class="stat" href="{% url 'document_all' %}?durum=ACTIVE"><span class="stat-value">{{ totals.active }}</span><span class="stat-label">Dolaşımdaki belge</span></a>
+    <a class="stat" href="{% url 'document_all' %}?durum=COMPLETED"><span class="stat-value">{{ totals.completed }}</span><span class="stat-label">Tamamlanan belge</span></a>
+    <a class="stat{% if totals.overdue %} stat-alert{% endif %}" href="{% url 'document_all' %}?geciken=1"><span class="stat-value">{{ totals.overdue }}</span><span class="stat-label">Geciken ({{ overdue_days }} günden uzun)</span></a>
+    <div class="stat"><span class="stat-value">{{ totals.average_text }}</span><span class="stat-label">Ortalama tamamlanma süresi</span></div>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="visually-hidden">Dönem özeti</caption>
+      <thead><tr><th></th><th>Son 7 gün</th><th>Son 30 gün</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Açılan belge</th><td>{{ totals.opened_7 }}</td><td>{{ totals.opened_30 }}</td></tr>
+        <tr><th scope="row">Tamamlanan belge</th><td>{{ totals.completed_7 }}</td><td>{{ totals.completed_30 }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Birimlerde bekleyen belgeler</h2>
+  {% if per_unit %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>Birim</th><th>Bekleyen</th><th></th><th>Geciken</th><th>En uzun bekleyen</th></tr></thead>
+      <tbody>
+        {% for row in per_unit %}
+        <tr>
+          <td><a href="{% url 'document_all' %}?durum=ACTIVE&amp;birim={{ row.current_unit }}">{{ row.unit }}</a></td>
+          <td>{{ row.count }}</td>
+          <td><progress class="bar" value="{{ row.count }}" max="{{ row.max }}" aria-label="{{ row.unit }} bekleyen belge oranı">{{ row.count }}</progress></td>
+          <td>{% if row.overdue %}<span class="badge badge-off">{{ row.overdue }}</span>{% else %}0{% endif %}</td>
+          <td>{{ row.oldest_text }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">Dolaşımda belge yok.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Akışlara göre belgeler</h2>
+  {% if flows %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>Akış</th><th>Dolaşımda</th><th>Tamamlanan</th></tr></thead>
+      <tbody>
+        {% for flow in flows %}
+        <tr>
+          <td><a href="{% url 'document_all' %}?akis={{ flow.pk }}">{{ flow.name }}</a>{% if not flow.is_active %} <span class="badge badge-off">Pasif</span>{% endif %}</td>
+          <td>{{ flow.active_count }}</td>
+          <td>{{ flow.completed_count }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">Henüz akış tanımlanmadı.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>En uzun süredir bekleyen 10 belge</h2>
+  {% if longest %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>Numara</th><th>Akış</th><th>Şu an kimde</th><th>Bekleme</th></tr></thead>
+      <tbody>
+        {% for document in longest %}
+        <tr>
+          <td><a href="{% url 'document_detail' document.pk %}">{{ document.reference }}</a></td>
+          <td>{{ document.flow.name }}</td>
+          <td>{{ document.current_unit }}</td>
+          <td>{{ document.waiting_duration_text }}{% if document.is_overdue %} <span class="badge badge-off">Gecikmiş</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">Dolaşımda belge yok.</p>
+  {% endif %}
+</section>
+{% endblock %}
